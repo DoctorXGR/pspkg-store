@@ -1,0 +1,15 @@
+{
+  "name": "pspkg-store",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pspkg Store — catalogue store for PS4 & PS5 games sourced from pspkg.com, with Turnstile link resolution and a PS5 install handoff.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "scrape": "node scripts/scrape.mjs",
+    "selftest": "node scripts/selftest.mjs"
+  }
+}

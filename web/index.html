@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pspkg Store — PS4 &amp; PS5</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">
+        <span class="dot" id="engDot" title="PS5Upload engine"></span>
+        <h1 id="storeName">Pspkg Store</h1>
+        <span class="sub" id="count">—</span>
+      </div>
+      <div class="controls">
+        <div class="seg" id="platformSeg">
+          <button type="button" data-platform="" class="on">All</button>
+          <button type="button" data-platform="ps5">PS5</button>
+          <button type="button" data-platform="ps4">PS4</button>
+        </div>
+        <input id="q" type="search" placeholder="Search title, developer, PPSA / CUSA…" autocomplete="off" />
+        <select id="sort" aria-label="Sort">
+          <option value="new">Newest</option>
+          <option value="downloads">Most downloads</option>
+          <option value="rating">Highest rated</option>
+          <option value="az">A → Z</option>
+          <option value="za">Z → A</option>
+        </select>
+        <button id="refresh" title="Re-crawl pspkg.com (PS4 + PS5)">Refresh catalogue</button>
+      </div>
+    </header>
+
+    <section class="notice" id="notice">
+      <span id="crawlHint">—</span>
+      <span class="grow"></span>
+      <span id="engineHint">engine: —</span>
+      <span class="sep">·</span>
+      <span id="ps5Hint">PS5: —</span>
+    </section>
+
+    <main id="grid" class="grid"></main>
+    <div id="more" class="more"><button id="moreBtn" class="ghost">Load more</button></div>
+
+    <dialog id="modal">
+      <button class="close" id="closeModal" aria-label="Close">×</button>
+      <div class="modal-body" id="modalBody"></div>
+    </dialog>
+
+    <footer class="foot">
+      <span>Catalogue &amp; covers from pspkg.com · served on your LAN · downloads resolve through a hidden browser (Cloudflare Turnstile can't be passed by plain HTTP)</span>
+    </footer>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
