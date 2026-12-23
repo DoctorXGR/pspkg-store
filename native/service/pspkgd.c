@@ -55,7 +55,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 
-#define SVC_VERSION "0.4.0"
+#define SVC_VERSION "0.4.1"
 #define PSPKG_BASE "https://pspkg.com"
 #define INSTALLER_ELF_APP "/app0/installer.elf"
 #define INSTALLER_ELF_1 "/data/homebrew/PPSA99423/installer.elf"
@@ -395,18 +395,19 @@ static const char* const CAT_GENRES[] = {"Action", "Adventure", "Shooter", "Simu
                                          "Horror", "Fighting", "Compilation", "Special edition", NULL};
 
 static void load_catalog(void) {
-    const char* path = CATALOG_FILE;
-    FILE* f = fopen(path, "r");
-    if (!f) {
-        path = APP0_CATALOG;
+    if (!g_games) g_games = calloc(MAX_GAMES, sizeof(game_t));
+    if (!g_games) { slog("catalogue: out of memory"); return; }
+    const char* paths[3] = {CATALOG_FILE, APP0_CATALOG, HOMEBREW_CATALOG};
+    const char* path = NULL;
+    FILE* f = NULL;
+    for (int i = 0; i < 3 && !f; i++) {
+        path = paths[i];
         f = fopen(path, "r");
     }
     if (!f) {
-        slog("catalogue: no catalog.jsonl in " CATALOG_FILE " or " APP0_CATALOG);
+        slog("catalogue: no catalog.jsonl in " CATALOG_FILE ", " APP0_CATALOG " or " HOMEBREW_CATALOG);
         return;
     }
-    g_games = calloc(MAX_GAMES, sizeof(game_t));
-    if (!g_games) { fclose(f); return; }
     static char line[8192];
     while (fgets(line, sizeof line, f) && g_ngames < MAX_GAMES) {
         size_t n = strlen(line);
@@ -2691,6 +2692,14 @@ static void job_crawl_main(job_t* j) {
     int added = 0, renamed = 0;
     char err[220] = "";
     if (!rows5 || !rows4) { snprintf(err, sizeof err, "out of memory"); goto done; }
+    /* A refresh must also work when the catalogue was empty at boot (no
+       catalog.jsonl anywhere): load_catalog then returned before allocating
+       g_games, so the merge below would write through a NULL pointer. */
+    pthread_mutex_lock(&g_cat_lock);
+    if (!g_games) g_games = calloc(MAX_GAMES, sizeof(game_t));
+    int have_games = g_games != NULL;
+    pthread_mutex_unlock(&g_cat_lock);
+    if (!have_games) { snprintf(err, sizeof err, "out of memory"); goto done; }
 
     /* 1. PS5 list in the browser dialog -> captured from renderer memory */
     job_browser_stage(j, "https://pspkg.com/ps5/ps5-games-list", "Connecting to pspkg.com - waiting for verification...");

@@ -1,6 +1,6 @@
 {
   "name": "pspkg-ps5",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Pspkg Store (PPSA99423): native PS5 console storefront for the pspkg PS4/PS5 catalogue — on-console link resolution, download, archive unpack and install handoff",
   "private": true
 }

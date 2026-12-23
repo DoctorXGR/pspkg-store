@@ -19,6 +19,11 @@
 #ifndef APP0_CATALOG
 #define APP0_CATALOG "/app0/catalog.jsonl"
 #endif
+/* The elfldr-spawned service may not see the app's /app0 mount; the package
+   folder on the data partition is always there. */
+#ifndef HOMEBREW_CATALOG
+#define HOMEBREW_CATALOG "/data/homebrew/PPSA99423/catalog.jsonl"
+#endif
 #ifndef COVERS_DIR
 #define COVERS_DIR DATA_ROOT "/covers"
 #endif

@@ -37,7 +37,7 @@
 #include "audio.h"
 #include "brand_pspkg.h"
 
-#define APP_VERSION "0.4.0"
+#define APP_VERSION "0.4.1"
 #define SERVICE_BASE "http://127.0.0.1:34280"
 /* The title's own package is mounted read-only at /app0 on every loader
    (ShadowMountPlus, fake apps), so the bundled payloads live there. /data is
@@ -4678,6 +4678,53 @@ static void update_cover_prefetch(void) {
     }
 }
 
+/* A fresh console install has no /data/pspkgstore/catalog.jsonl yet. The
+   bundled copy lives in the title package (/app0), which the app can read
+   but the elfldr-spawned pspkgd may not see, so seed the live copy before
+   the service starts. */
+static void seed_catalog_if_needed(void) {
+    const char* dst = "/data/pspkgstore/catalog.jsonl";
+    struct stat st;
+    if (stat(dst, &st) == 0 && st.st_size > 1000) return;
+    const char* srcs[2] = {"/app0/catalog.jsonl", "/data/homebrew/PPSA99423/catalog.jsonl"};
+    for (int i = 0; i < 2; i++) {
+        FILE* in = fopen(srcs[i], "rb");
+        if (!in) continue;
+        char tmp[400];
+        snprintf(tmp, sizeof tmp, "%s.tmp", dst);
+        FILE* out = fopen(tmp, "wb");
+        if (!out) {
+            fclose(in);
+            logmsg("catalog seed: cannot write %s (errno %d)", tmp, errno);
+            return;
+        }
+        char* buf = malloc(65536);
+        size_t n;
+        long long total = 0;
+        int bad = buf == NULL;
+        while (!bad && (n = fread(buf, 1, 65536, in)) > 0) {
+            if (fwrite(buf, 1, n, out) != n) bad = 1;
+            else total += (long long)n;
+        }
+        free(buf);
+        fclose(in);
+        if (fclose(out) != 0) bad = 1;
+        if (bad || total < 1000) {
+            remove(tmp);
+            logmsg("catalog seed: copy from %s failed (got %lld bytes)", srcs[i], total);
+            return;
+        }
+        if (rename(tmp, dst) != 0) {
+            remove(tmp);
+            logmsg("catalog seed: rename to %s failed (errno %d)", dst, errno);
+            return;
+        }
+        logmsg("catalog seed: copied %s -> %s (%lld bytes)", srcs[i], dst, total);
+        return;
+    }
+    logmsg("catalog seed: no bundled catalogue at /app0/catalog.jsonl or /data/homebrew/PPSA99423/catalog.jsonl");
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(void) {
@@ -4694,6 +4741,7 @@ int main(void) {
         rename(LOG_FALLBACK_FILE, old);
     }
     logmsg("pspkg %s booting", APP_VERSION);
+    seed_catalog_if_needed();
     memset(&app, 0, sizeof app);
     app.gen = 1;
     app.sort_idx = 0;
