@@ -670,9 +670,9 @@ typedef struct {
 } mirrors_ctx_t;
 
 static int mirror_host_ok(const char* url) {
+    /* Only the three supported hosts: AkiraBox, DataNodes, Vikingfile. */
     if (!(strcasestr(url, "vikingfile.") || strcasestr(url, "vik1ngf1le.") || strcasestr(url, "datanodes.to") ||
-          strcasestr(url, "filekeeper.net") || strcasestr(url, "akirabox.") || strcasestr(url, "gofile.io") ||
-          strcasestr(url, "buzzheavier.") || strcasestr(url, "ffdl.cybar.") || strcasestr(url, "fuckingfast.")))
+          strcasestr(url, "akirabox.")))
         return 0;
     const char* p = strstr(url, "://");
     if (!p) return 0;
@@ -868,6 +868,7 @@ static int validate_candidate(const char* url, const char* referer, const char* 
                               size_t out_cap, char* out_name, size_t name_cap, long long* out_size) {
     CURL* c = curl_easy_init();
     if (!c) return 0;
+
     val_t v;
     memset(&v, 0, sizeof v);
     v.clength = -1;
@@ -967,6 +968,30 @@ static int validate_candidate(const char* url, const char* referer, const char* 
             *out_size = total;
         }
     }
+
+    /* A shared/CDN IP can get 503 SlowDown / 429 from the file CDN even when
+       the URL is valid (vikingfile's OVH S3 gateway does this). Keep the
+       candidate so the download can either succeed or fail fast and the job
+       falls through to the next host, instead of scanning until timeout. */
+    if (!ok && (status == 503 || status == 429) && (rc == CURLE_OK || rc == CURLE_WRITE_ERROR)) {
+        int provider = strcasestr(url, "vikingfile.") || strcasestr(url, "vik1ngf1le.") ||
+                       strcasestr(url, "datanodes.") || strcasestr(url, "akirabox.") || strcasestr(url, "dlproxy.") ||
+                       strcasestr(url, "ovh.net") || strcasestr(url, "cloudflarestorage");
+        int looks_file = contains_ci(url, ".pkg") || contains_ci(url, ".7z") || contains_ci(url, ".rar") ||
+                         contains_ci(url, ".zip") || (expected && *expected && contains_ci(url, expected));
+        if (provider && looks_file) {
+            ok = 1;
+            snprintf(out_url, out_cap, "%s", (eff && *eff) ? eff : url);
+            char fname[256];
+            disposition_name(v.disposition, fname, sizeof fname);
+            if (fname[0]) snprintf(out_name, name_cap, "%s", fname);
+            else if (expected && *expected) snprintf(out_name, name_cap, "%s", expected);
+            else out_name[0] = 0;
+            *out_size = -1;
+            slog("capture: host throttled (HTTP %ld) - keeping candidate %.160s", status, url);
+        }
+    }
+
     if (vhdr) curl_slist_free_all(vhdr);
     curl_easy_cleanup(c);
     return ok;
@@ -1011,13 +1036,11 @@ static int host_of(const char* url, char* out, size_t cap) {
 }
 
 static int known_provider_host(const char* host) {
-    return strcasestr(host, "dlproxy") || strcasestr(host, "tunnel") || strcasestr(host, "datanodes") ||
-           strcasestr(host, "filekeeper") || strcasestr(host, "vikingfile") || strcasestr(host, "vik1ngf1le") ||
-           strcasestr(host, "akirabox") || strcasestr(host, "1fichier") || strcasestr(host, "cloudflarestorage") ||
-           strcasestr(host, "ovh.net") || strcasestr(host, "gofile") || strcasestr(host, "buzzheavier") ||
-           strcasestr(host, "ffdl.cybar") || strcasestr(host, "fuckingfast") || strcasestr(host, "fetchio") ||
-           strcasestr(host, "pixeldrain") || strcasestr(host, "mediafire") || strcasestr(host, "mega.nz") ||
-           strcasestr(host, "terabox") || strcasestr(host, "sharer") || strcasestr(host, "fileditch");
+    /* Only AkiraBox, DataNodes and Vikingfile are kept - plus the CDN / tunnel
+       endpoints those three actually serve the file from. */
+    return strcasestr(host, "akirabox") || strcasestr(host, "datanodes") || strcasestr(host, "dlproxy") ||
+           strcasestr(host, "tunnel") || strcasestr(host, "vikingfile") || strcasestr(host, "vik1ngf1le") ||
+           strcasestr(host, "ovh.net") || strcasestr(host, "cloudflarestorage");
 }
 
 static int host_suffix_match(const char* host, const char* base) {
@@ -1103,14 +1126,27 @@ typedef struct {
     size_t match_base; /* offset of the URL start inside the chunk for the carry logic */
 } direct_ctx_t;
 
+static int hex_digit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static int direct_chunk(void* vctx, const unsigned char* bytes, size_t len) {
     direct_ctx_t* dc = (direct_ctx_t*)vctx;
     match_t* m = dc->m;
     sniff_ua(bytes, len);
-    static const char* prefixes[] = {"https://", "http://"};
-    for (int pi = 0; pi < 2; pi++) {
+    /* Raw URLs plus their JSON-escaped form. AJAX answers (vikingfile's
+       Download button POSTs for its link, `{"link":"https:\/\/..."}`) and
+       \u0026/`\/` escapes only exist escaped in the network process heap, so
+       scanning for plain "https://" alone never sees them. */
+    static const char* prefixes[] = {"https://", "http://", "https:\\/\\/", "http:\\/\\/"};
+    static const char* decoded_prefix[] = {"https://", "http://", "https://", "http://"};
+    for (int pi = 0; pi < 4; pi++) {
         const char* prefix = prefixes[pi];
         size_t plen = strlen(prefix);
+        size_t dlen = strlen(decoded_prefix[pi]);
         for (size_t step = 1; step <= 2; step++) {
             for (size_t i = 0; i + (plen + 1) * step <= len; i++) {
                 if (bytes[i] != (unsigned char)prefix[0]) continue;
@@ -1121,31 +1157,52 @@ static int direct_chunk(void* vctx, const unsigned char* bytes, size_t len) {
                     if (pos + step > len) { valid = 0; break; }
                     unsigned char c = bytes[pos];
                     pos += step;
+                    if (step == 2 && bytes[pos - step + 1] != 0) { valid = 0; break; }
                     if (c != (unsigned char)prefix[j]) { valid = 0; break; }
                 }
                 if (!valid) continue;
                 char cand[PROBE_MATCH_MAX];
-                size_t cl = plen;
-                memcpy(cand, prefix, plen);
+                memcpy(cand, decoded_prefix[pi], dlen);
+                size_t cl = dlen;
                 for (;;) {
                     if (pos + step > len) { cl = 0; break; }
                     unsigned char c = bytes[pos];
                     if (step == 2 && bytes[pos + 1] != 0) { cl = 0; break; }
                     pos += step;
                     if (c == '\\') {
-                        if (pos + step > len || bytes[pos] != '/' || (step == 2 && bytes[pos + 1] != 0)) { cl = 0; break; }
-                        pos += step;
-                        c = '/';
+                        if (pos + step > len) { cl = 0; break; }
+                        unsigned char e = bytes[pos];
+                        if (step == 2 && bytes[pos + 1] != 0) { cl = 0; break; }
+                        if (e == '/') {
+                            pos += step;
+                            c = '/';
+                        } else if (e == 'u') {
+                            pos += step;
+                            int val = 0, ok = 1;
+                            for (int h = 0; h < 4; h++) {
+                                if (pos + step > len) { ok = 0; break; }
+                                if (step == 2 && bytes[pos + 1] != 0) { ok = 0; break; }
+                                int hv = hex_digit(bytes[pos]);
+                                if (hv < 0) { ok = 0; break; }
+                                val = (val << 4) | hv;
+                                pos += step;
+                            }
+                            if (!ok || val < 0x21 || val > 0x7e) { cl = 0; break; }
+                            c = (unsigned char)val;
+                        } else {
+                            cl = 0;
+                            break;
+                        }
                     }
                     if (boundary(c)) break;
                     if (c < 0x21 || c > 0x7e || cl + 2 >= sizeof cand) { cl = 0; break; }
                     cand[cl++] = (char)c;
                 }
-                if (cl > plen && cl < sizeof cand) {
+                if (cl > dlen && cl < sizeof cand) {
                     cand[cl] = 0;
                     if (on_candidate(m, cand)) return 1;
                 }
-                if (cl > plen) i += cl * step - 1;
+                if (cl > dlen) i += cl * step - 1;
             }
         }
     }

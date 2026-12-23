@@ -3,53 +3,72 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Pspkg Store — PS4 &amp; PS5</title>
+    <title>Pspkg Store · PS4 &amp; PS5</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <header class="bar">
+    <aside class="rail">
       <div class="brand">
-        <span class="dot" id="engDot" title="PS5Upload engine"></span>
-        <h1 id="storeName">Pspkg Store</h1>
-        <span class="sub" id="count">—</span>
-      </div>
-      <div class="controls">
-        <div class="seg" id="platformSeg">
-          <button type="button" data-platform="" class="on">All</button>
-          <button type="button" data-platform="ps5">PS5</button>
-          <button type="button" data-platform="ps4">PS4</button>
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="17" fill="#c9f531"/><path d="M19 47V17h14.5c8.6 0 14 4.4 14 11.6 0 7.2-5.4 11.6-14 11.6H27V47h-8zm8-13.4h6.2c3.9 0 6.2-1.7 6.2-5 0-3.2-2.3-4.9-6.2-4.9H27v9.9z" fill="#08100b"/></svg>
+        <div>
+          <h1>PSPKG</h1>
+          <span>game store</span>
         </div>
-        <input id="q" type="search" placeholder="Search title, developer, PPSA / CUSA…" autocomplete="off" />
-        <select id="sort" aria-label="Sort">
-          <option value="new">Newest</option>
-          <option value="downloads">Most downloads</option>
-          <option value="rating">Highest rated</option>
-          <option value="az">A → Z</option>
-          <option value="za">Z → A</option>
-        </select>
-        <button id="refresh" title="Re-crawl pspkg.com (PS4 + PS5)">Refresh catalogue</button>
       </div>
-    </header>
 
-    <section class="notice" id="notice">
-      <span id="crawlHint">—</span>
-      <span class="grow"></span>
-      <span id="engineHint">engine: —</span>
-      <span class="sep">·</span>
-      <span id="ps5Hint">PS5: —</span>
-    </section>
+      <nav class="nav" id="platformSeg" aria-label="Platform">
+        <button type="button" data-platform="" class="on"><span>All games</span><i id="cntAll">–</i></button>
+        <button type="button" data-platform="ps5"><span>PS5 games</span><i id="cntPs5">–</i></button>
+        <button type="button" data-platform="ps4"><span>PS4 games</span><i id="cntPs4">–</i></button>
+      </nav>
 
-    <main id="grid" class="grid"></main>
-    <div id="more" class="more"><button id="moreBtn" class="ghost">Load more</button></div>
+      <div class="railsec">
+        <label class="lbl" for="sort">SORT BY</label>
+        <select id="sort">
+          <option value="new">Newest first</option>
+          <option value="downloads">Most downloaded</option>
+          <option value="rating">Highest rated</option>
+          <option value="az">Title A – Z</option>
+          <option value="za">Title Z – A</option>
+        </select>
+        <button id="refresh" class="btn wide">Refresh catalogue</button>
+      </div>
 
-    <dialog id="modal">
-      <button class="close" id="closeModal" aria-label="Close">×</button>
-      <div class="modal-body" id="modalBody"></div>
-    </dialog>
+      <div class="railstat">
+        <div class="line"><span class="dot" id="engDot"></span><b id="engineHint">engine: …</b></div>
+        <div class="muted" id="ps5Hint">PS5: …</div>
+        <div class="muted" id="crawlHint">…</div>
+      </div>
 
-    <footer class="foot">
-      <span>Catalogue &amp; covers from pspkg.com · served on your LAN · downloads resolve through a hidden browser (Cloudflare Turnstile can't be passed by plain HTTP)</span>
-    </footer>
+      <div class="railfoot">
+        Catalogue &amp; covers from <b>pspkg.com</b>. Links resolve through a hidden browser on this PC.<br />
+        Kept hosts: <b>Vikingfile</b> · <b>DataNodes</b> · <b>AkiraBox</b>.
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="hero">
+        <div class="herotext">
+          <span class="kicker" id="heroKicker">PSPKG GAME CATALOGUE</span>
+          <h2 id="storeName">Pspkg Store</h2>
+          <p id="count">…</p>
+        </div>
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="M15.5 15.5 21 21" /></svg>
+          <input id="q" type="search" placeholder="Search title, developer, PPSA / CUSA…" autocomplete="off" />
+        </div>
+      </header>
+
+      <section id="grid" class="grid" aria-live="polite"></section>
+      <div id="more" class="more"><button id="moreBtn" class="btn">Load more</button></div>
+      <footer class="foot" id="footNote">pspkg.com catalogue · only Vikingfile, DataNodes and AkiraBox links are kept</footer>
+    </main>
+
+    <div id="scrim" class="scrim"></div>
+    <aside id="sheet" class="sheet" aria-hidden="true">
+      <button class="sheet-close" id="closeSheet" aria-label="Close">×</button>
+      <div id="sheetBody" class="sheet-body"></div>
+    </aside>
 
     <script src="/app.js" type="module"></script>
   </body>

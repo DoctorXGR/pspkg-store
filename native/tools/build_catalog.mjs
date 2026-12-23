@@ -58,6 +58,7 @@ for (const it of items) {
     sz: cut(it.size, 16),
     dev: cut(it.developer, 70), pub: cut(it.publisher, 70), g: cut(it.genres, 110),
     r: Number(it.rating) || 0, dl: Number(it.downloads) || 0,
+    h: cut(it.hosts || "", 40),
     desc: cut(it.description, 700), e: eds,
   };
   lines.push(JSON.stringify(o));

@@ -1,5 +1,13 @@
 # pspkg — store (PS4 + PS5)
 
+> **v0.5.0 (2026-12-23):** only **AkiraBox, DataNodes and Vikingfile** are kept — 1fichier/OneFile,
+> Mocha, FileKeeper, Gofile, Buzzheavier, Yandex and Filecrypt links are removed everywhere
+> (console service, PC resolver and storefront). Downloads fall through to the next kept host when
+> one fails (503 SlowDown), stale pspkg verification refreshes itself, and games now show which
+> kept hosts they are available on. The console app and the web storefront both have a new look.
+> See `release-notes-0.5.0.md`. The older sections below describe the earlier six-host build.
+
+
 A store for PS4 and PS5 games sourced from **pspkg.com**: a catalogue of the
 whole site (PS5 + PS4), a storefront on the LAN, and the download chain worked
 end to end — including the parts pspkg hides behind Cloudflare Turnstile.
@@ -13,7 +21,7 @@ couple of plain files, no build step.
                                             │
                     reveal  ──► download page (Turnstile)  ──► editions + download.php links
                     resolve ──► download.php (Continue → Download) ──► link-vault.org (Turnstile)
-                            ──► mirrors: DataNodes · FileKeeper · Vikingfile · Akirabox · Gofile · Buzzheavier
+                            ──► mirrors: AkiraBox · DataNodes · Vikingfile  (only these three are kept)
                     host    ──► direct URL (filekeeper server-side · vikingfile/datanodes in the browser)
                     install ──► PS5Upload engine (127.0.0.1:19113) ──► console installer
 ```

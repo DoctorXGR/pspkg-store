@@ -1,7 +1,22 @@
 # pspkg — native PS5 console store (PPSA99423)
 
 The on-console (PS5) half of the pspkg store: everything runs on the console,
-no PC server. A native SDL app (title **PPSA99423**, "pspkg", dragon logo from
+no PC server. A native SDL app (title **PPSA99423**, "pspkg", dragon logo 
+## v0.5.0 (2026-12-23)
+
+- **Only AkiraBox, DataNodes and Vikingfile.** 1fichier/OneFile, Mocha, FileKeeper, Gofile,
+  Buzzheavier, Yandex and Filecrypt links are skipped/removed. Mirror lists are filtered to the
+  three kept hosts, ordered AkiraBox > DataNodes > Vikingfile, and a failed host/download falls
+  through to the next kept host or next download.php button.
+- **Recovery fixes:** stale pspkg verification re-opens the download page once; Range probes that
+  get 503/429 from a kept file CDN (vikingfile OVH S3) keep the candidate instead of timing out;
+  the job thread's scratch buffers moved to the heap (thread stack crash fix).
+- **Host badges:** the service records kept hosts per game (`h` in catalog.jsonl) and returns them
+  from `/api/game` and `/api/catalog`; the app shows host chips on posters and HOSTED ON on detail.
+- **New UI:** left lime-accented rail, 5x2 poster wall, redesigned detail/About screen, job panel
+  showing the host in use, restyled Library/Downloads/search.
+
+from
 pspkg.com/icon.webp) plus a payload service **pspkgd.elf** (auto-started by the
 app through elfldr on :9021) that serves the 6,906-game pspkg catalogue,
 resolves every download link on the console with the in-app browser dialog +

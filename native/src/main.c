@@ -37,7 +37,7 @@
 #include "audio.h"
 #include "brand_pspkg.h"
 
-#define APP_VERSION "0.4.1"
+#define APP_VERSION "0.5.0"
 #define SERVICE_BASE "http://127.0.0.1:34280"
 /* The title's own package is mounted read-only at /app0 on every loader
    (ShadowMountPlus, fake apps), so the bundled payloads live there. /data is
@@ -62,7 +62,7 @@
 #define EGL_ROMS "/data/pspkgstore/downloads"
 #define EGL_UPD "/data/pspkgstore/downloads"
 
-#define COLS 6
+#define COLS 5
 #define VIS_ROWS 2
 #define PAGE_SIZE 60
 #define MAX_ITEMS 8192
@@ -73,6 +73,11 @@
 #define MAX_OPTIONS 16
 #define COVER_CACHE 96
 #define LIB_VIS_ROWS 8 /* library list rows on screen at once */
+/* layout: left navigation rail + content column */
+#define RAIL_W 252
+#define CX 284
+#define CR 1836
+#define CW (CR - CX)
 
 /* self-update prompt */
 #define UPD_NOTES_MAX 8192
@@ -81,33 +86,34 @@
 #define UPD_VIS_LINES 13
 
 /* ------------------------------------------------------------------ colors
-   Orbit Store-like palette: black layers, white type, tonal fields and
-   coloured DualSense face symbols. */
-#define C_BG0     0xFF050506u
-#define C_BG1     0xFF0C0C10u
-#define C_PANEL   0xFF151518u
-#define C_PANEL2  0xFF1F1F24u
-#define C_LINE    0x24FFFFFFu
+   Pspkg Store "chip & lime" theme: deep forest-black layers, warm white type,
+   one electric lime accent and a mint secondary. Deliberately different from
+   the switch-store / Orbit look (grey layers + orange accent + multicolour pad). */
+#define C_BG0     0xFF060A08u
+#define C_BG1     0xFF0E1913u
+#define C_PANEL   0xFF111C16u
+#define C_PANEL2  0xFF18271Eu
+#define C_LINE    0x26FFFFFFu
 #define C_LINE2   0x14FFFFFFu
-#define C_TEXT    0xFFFFFFFFu
-#define C_TEXT2   0xFFD0D0D0u
-#define C_TEXT3   0xFFA1A1A1u
-#define C_SOFT    0xFFC7CEDBu
-#define C_MUTED   0xFF6C6C76u
-#define C_FIELD   0x14FFFFFFu
-#define C_FIELD_OPEN 0x24FFFFFFu
-#define C_WHITE   0xFFF4F4F4u
-#define C_DARK    0xFF080808u
-#define C_RED     0xFF5FE02Au   /* pspkg dragon-green accent */
-#define C_RED2    0xFF9BE86Au
-#define C_GREEN   0xFF46D6B0u
+#define C_TEXT    0xFFF2F6F0u
+#define C_TEXT2   0xFFC6D2C9u
+#define C_TEXT3   0xFF8FA095u
+#define C_SOFT    0xFFB9C9BDu
+#define C_MUTED   0xFF5E6F64u
+#define C_FIELD   0x16FFFFFFu
+#define C_FIELD_OPEN 0x2CC9F531u
+#define C_WHITE   0xFFF3F7F0u
+#define C_DARK    0xFF08100Bu
+#define C_RED     0xFFC9F531u   /* pspkg electric lime accent */
+#define C_RED2    0xFFE1F77Au
+#define C_GREEN   0xFF4FE3B0u   /* mint: done / installed */
 #define C_AMBER   0xFFF5C451u
-#define C_BLUE    0xFF7FA7FFu
-#define C_PURPLE  0xFFE98FD8u
+#define C_BLUE    0xFF8FE3FFu
+#define C_PURPLE  0xFFFFB07Au
 
-#define HINT_CROSS    C_BLUE
-#define HINT_CIRCLE   C_RED2
-#define HINT_SQUARE   C_PURPLE
+#define HINT_CROSS    C_RED
+#define HINT_CIRCLE   0xFFE7F0E8u
+#define HINT_SQUARE   0xFF9FB3A5u
 #define HINT_TRIANGLE C_GREEN
 
 /* ------------------------------------------------------------------ types */
@@ -117,6 +123,7 @@ typedef struct {
     char title[230];
     char date[16];
     char fmt[24];
+    char hosts[48]; /* comma list: akirabox,datanodes,vikingfile */
     int ready;
 } cat_item_t;
 
@@ -127,6 +134,9 @@ typedef struct {
     char kind[12];
     char filename[200];
     char fmt[24];
+    char tid[16];
+    char version[24];
+    char region[12];
     char size[24];
     int mirror;
 } option_t;
@@ -136,6 +146,8 @@ typedef struct {
     char title[230], date[16], formats[32], cover[320];
     char source[40];
     char size[24];
+    char hosts[48]; /* comma list: akirabox,datanodes,vikingfile */
+    char desc[720], dev[80], pub[80], genres[120];
     option_t opts[MAX_OPTIONS];
     int nopts;
     char err[200];
@@ -232,7 +244,7 @@ typedef struct job {
 
     /* job poll */
     char r_state[24], r_msg[260], r_err[260], r_browser[1200], r_saved[260];
-    char r_fmt[24], r_link[2048];
+    char r_fmt[24], r_link[2048], r_host[40];
     double r_got, r_total;
     int r_state_code;
     int r_dialog_opened;
@@ -320,6 +332,7 @@ typedef struct {
     char job_browser[1200];
     char job_saved[240];
     char job_fmt[24];
+    char job_host[40];
     char job_link[2048];
     double job_got, job_total;
     double job_speed;
@@ -823,6 +836,7 @@ static int thread_main(void* arg) {
                     snprintf(c->title, sizeof c->title, "%s", jstr(jget(it, "title"), ""));
                     snprintf(c->date, sizeof c->date, "%.10s", jstr(jget(it, "date"), ""));
                     snprintf(c->fmt, sizeof c->fmt, "%s", jstr(jget(it, "fmt"), "FPKG"));
+                    snprintf(c->hosts, sizeof c->hosts, "%s", jstr(jget(it, "hosts"), ""));
                     c->ready = jbool(jget(it, "ready"), 0);
                 }
                 j->cat_n = n;
@@ -861,6 +875,11 @@ static int thread_main(void* arg) {
                 snprintf(d->cover, sizeof d->cover, "%s", jstr(jget(root, "cover"), ""));
                 snprintf(d->source, sizeof d->source, "%s", jstr(jget(root, "source"), "pspkg.com"));
                 snprintf(d->size, sizeof d->size, "%s", jstr(jget(root, "size"), ""));
+                snprintf(d->hosts, sizeof d->hosts, "%s", jstr(jget(root, "hosts"), ""));
+                snprintf(d->desc, sizeof d->desc, "%s", jstr(jget(root, "description"), ""));
+                snprintf(d->dev, sizeof d->dev, "%s", jstr(jget(root, "developer"), ""));
+                snprintf(d->pub, sizeof d->pub, "%s", jstr(jget(root, "publisher"), ""));
+                snprintf(d->genres, sizeof d->genres, "%s", jstr(jget(root, "genres"), ""));
                 jval* opts = jget(root, "options");
                 int n = jlen(opts);
                 for (int i = 0; i < n && d->nopts < MAX_OPTIONS; i++) {
@@ -873,6 +892,9 @@ static int thread_main(void* arg) {
                     snprintf(op->kind, sizeof op->kind, "%s", jstr(jget(o, "kind"), "game"));
                     snprintf(op->filename, sizeof op->filename, "%s", jstr(jget(o, "filename"), ""));
                     snprintf(op->fmt, sizeof op->fmt, "%s", jstr(jget(o, "fmt"), d->formats[0] ? d->formats : "FPKG"));
+                    snprintf(op->tid, sizeof op->tid, "%s", jstr(jget(o, "titleId"), ""));
+                    snprintf(op->version, sizeof op->version, "%s", jstr(jget(o, "version"), ""));
+                    snprintf(op->region, sizeof op->region, "%s", jstr(jget(o, "region"), ""));
                     snprintf(op->size, sizeof op->size, "%s", jstr(jget(o, "size"), d->size));
                     op->mirror = jbool(jget(o, "mirror"), 0);
                 }
@@ -917,6 +939,7 @@ static int thread_main(void* arg) {
                 snprintf(j->r_browser, sizeof j->r_browser, "%s", jstr(jget(root, "browserUrl"), ""));
                 snprintf(j->r_saved, sizeof j->r_saved, "%s", jstr(jget(root, "savedName"), ""));
                 snprintf(j->r_fmt, sizeof j->r_fmt, "%s", jstr(jget(root, "fmt"), ""));
+                snprintf(j->r_host, sizeof j->r_host, "%s", jstr(jget(root, "host"), ""));
                 {
                     const char* direct = jstr(jget(root, "directUrl"), "");
                     const char* optu = jstr(jget(root, "optionUrl"), "");
@@ -2188,6 +2211,7 @@ static void consume_job(job_t* j) {
             app.job_browser_nonce = j->r_browser_nonce;
             if (j->r_saved[0]) snprintf(app.job_saved, sizeof app.job_saved, "%s", j->r_saved);
             if (j->r_fmt[0]) snprintf(app.job_fmt, sizeof app.job_fmt, "%s", j->r_fmt);
+            if (j->r_host[0]) snprintf(app.job_host, sizeof app.job_host, "%s", j->r_host);
             if (j->r_link[0]) snprintf(app.job_link, sizeof app.job_link, "%s", j->r_link);
             unsigned int now = SDL_GetTicks();
             if (j->r_state_code == 3 || j->r_state_code == 4) {
@@ -2448,15 +2472,13 @@ static void draw_soft_orb(float cx, float cy, float r, uint32_t rgb, int alpha) 
 
 static void draw_background(void) {
     ui_gradient_v(0, 0, 1920, 1080, C_BG1, C_BG0);
-    /* faint top sheen + whisper of the dragon-green accent in the corner */
-    ui_gradient_v(0, 0, 1920, 240, 0x0DFFFFFF, 0x00FFFFFF);
-    ui_gradient_h(1360, 0, 560, 260, 0x005FE02A, 0x0F5FE02A);
-    /* slow drifting ambient orbs */
+    /* slow lime / mint ambient washes */
     double t = now_sec();
-    draw_soft_orb(1580.0f + (float)cos(t * 0.13) * 170.0f, 220.0f + (float)sin(t * 0.17) * 90.0f, 320.0f, 0x5FE02A,
-                  0x12);
-    draw_soft_orb(230.0f + (float)cos(t * 0.10 + 1.7) * 150.0f, 860.0f + (float)sin(t * 0.12 + 0.6) * 100.0f,
-                  280.0f, 0x2E8B3A, 0x10);
+    draw_soft_orb(1660.0f + (float)cos(t * 0.11) * 140.0f, 110.0f + (float)sin(t * 0.14) * 70.0f, 380.0f, 0xC9F531u, 0x0F);
+    draw_soft_orb(380.0f + (float)cos(t * 0.09 + 1.3) * 120.0f, 980.0f + (float)sin(t * 0.10 + 0.4) * 80.0f, 340.0f,
+                  0x4FE3B0u, 0x0C);
+    /* lime hairline fading out across the top-right */
+    ui_gradient_h(1480, 0, 440, 3, 0x00C9F531u, 0x99C9F531u);
 }
 
 /* Low-alpha cover wash behind a screen; the veil keeps the UI readable. */
@@ -2690,7 +2712,7 @@ static float hints_width(const hint_t* h, int n) {
 }
 
 static void draw_footer_fade(void) {
-    ui_gradient_v(0, 984, 1920, 46, 0x00000000u, 0xF2050506u);
+    ui_gradient_v(0, 984, 1920, 46, 0x00000000u, 0xFA060A08u);
     ui_rect(0, 1030, 1920, 50, 0xF5050506u);
 }
 
@@ -2710,7 +2732,7 @@ static void draw_hints(const hint_t* h, int n) {
             cursor += button_width(h[i].second, size);
         }
         cursor += 12.0f;
-        ui_text(F_SM, (int)lroundf(cursor), ty, h[i].label, 0xDCF5F3FFu);
+        ui_text(F_SM, (int)lroundf(cursor), ty, h[i].label, 0xFFD8E4DAu);
         cursor += (float)ui_text_w(F_SM, h[i].label) + 34.0f;
     }
 }
@@ -2747,106 +2769,148 @@ static int draw_tab(int x, int y, int h, const char* label, int active, int coun
     return w;
 }
 
-static void draw_topbar(void) {
-    /* hairline accent fading out from the top-left corner */
-    ui_gradient_h(0, 0, 560, 2, 0xD95FE02Au, 0x005FE02Au);
-    /* brand */
-    draw_brand_mark(100, 30, 40);
-    ui_text(F_MED, 154, 31, "Pspkg Store", C_TEXT);
-    int bw = ui_text_w(F_MED, "Pspkg Store");
-    int bx = 154 + bw + 14;
-    char badge[32];
-    snprintf(badge, sizeof badge, "PS5  ·  v%s", APP_VERSION);
-    int ps5w = ui_text_w(F_TINY, badge) + 20;
-    ui_round_rect_outline(bx, 36, ps5w, 26, 7, 1, 0x99FFFFFFu);
-    ui_text_center(F_TINY, bx + ps5w / 2, 36 + (26 - ui_text_h(F_TINY)) / 2 - 1, badge, C_TEXT);
+/* kept-host labels: csv tokens are "akirabox", "datanodes", "vikingfile" */
+static void host_label_pretty(const char* tok, char* out, size_t cap) {
+    if (!strcmp(tok, "akirabox")) snprintf(out, cap, "AkiraBox");
+    else if (!strcmp(tok, "datanodes")) snprintf(out, cap, "DataNodes");
+    else if (!strcmp(tok, "vikingfile")) snprintf(out, cap, "Vikingfile");
+    else snprintf(out, cap, "%s", tok);
+}
 
-    /* Store / Library / Downloads tabs */
-    int tx = bx + ps5w + 46;
-    int store_active = (app.screen == SCR_CATALOG || app.screen == SCR_DETAIL);
-    tx += draw_tab(tx, 28, 46, "Store", store_active, 0);
-    tx += 10;
-    tx += draw_tab(tx, 28, 46, "Library", app.screen == SCR_LIBRARY, app.installed_count);
-    tx += 10;
-    int dl_badge = app.ndl_active;
-    if (job_active_now() && dl_badge < 1) dl_badge = 1;
-    draw_tab(tx, 28, 46, "Downloads", app.screen == SCR_DOWNLOADS, dl_badge);
+static void host_label_short(const char* tok, char* out, size_t cap) {
+    if (!strcmp(tok, "akirabox")) snprintf(out, cap, "AKIRA");
+    else if (!strcmp(tok, "datanodes")) snprintf(out, cap, "DATA");
+    else if (!strcmp(tok, "vikingfile")) snprintf(out, cap, "VIKI");
+    else snprintf(out, cap, "%s", tok);
+}
 
-    /* status cluster, right aligned */
-    char l1[128], l2[256];
-    uint32_t dot = C_GREEN;
-    int dl_active = 0;
-    if (app.online) {
-        char num[32];
-        fmt_int_commas(app.catalog_count, num, sizeof num);
-        if (app.crawling) {
-            dot = C_AMBER;
-            snprintf(l1, sizeof l1, "SYNCING  ·  PAGE %d / %d", app.crawl_page, app.crawl_pages);
-            if (app.crawl_retrying)
-                snprintf(l2, sizeof l2, "catalogue connection problem - retrying automatically");
-            else
-                snprintf(l2, sizeof l2, "fetching the console catalogue");
-        } else if (app.verifying && app.verify_pending > 0) {
-            dot = C_AMBER;
-            snprintf(l1, sizeof l1, "ONLINE  ·  %s GAMES", num);
-            snprintf(l2, sizeof l2, "checking game links on console  ·  %d left", app.verify_pending);
-        } else if (app.job_state[0] && !strcmp(app.job_state, "downloading") && app.job_total > 0) {
-            dl_active = 1;
-            snprintf(l1, sizeof l1, "ONLINE  ·  %s GAMES", num);
-            char eta[32] = "";
-            fmt_eta(app.job_total - app.job_got, app.job_speed, eta, sizeof eta);
-            if (eta[0])
-                snprintf(l2, sizeof l2, "downloading on console  ·  %d%%  ·  %s", (int)(100.0 * app.job_got / app.job_total), eta);
-            else
-                snprintf(l2, sizeof l2, "downloading on console  ·  %d%%", (int)(100.0 * app.job_got / app.job_total));
-        } else if (app.job_state[0] && !strcmp(app.job_state, "paused")) {
-            snprintf(l1, sizeof l1, "ONLINE  ·  %s GAMES", num);
-            snprintf(l2, sizeof l2, "download paused  ·  open Downloads to resume or cancel");
+/* draws a chip per kept host in the csv; returns total width drawn */
+static int draw_host_chips(const char* csv, int x, int y, int compact, int right_limit) {
+    if (!csv || !*csv) return 0;
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, "%s", csv);
+    int cx = x;
+    for (char* sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv)) {
+        if (strcmp(tk, "akirabox") && strcmp(tk, "datanodes") && strcmp(tk, "vikingfile")) continue;
+        char lbl[24];
+        if (compact) host_label_short(tk, lbl, sizeof lbl);
+        else host_label_pretty(tk, lbl, sizeof lbl);
+        int style = compact ? F_TINY : F_SMALL;
+        int tw = ui_text_w(style, lbl);
+        int ch = compact ? 24 : 34;
+        int cw = tw + (compact ? 24 : 38);
+        if (cx + cw > right_limit) break;
+        ui_round_rect(cx, y, cw, ch, compact ? 8 : 17, compact ? 0xD90A150Fu : 0x2A101E16u);
+        ui_round_rect_outline(cx, y, cw, ch, compact ? 8 : 17, 1, compact ? 0x99C9F531u : 0xB0C9F531u);
+        if (compact) {
+            ui_circle((float)(cx + 9), (float)(y + ch / 2), 2.6f, C_RED);
+            ui_text(style, cx + 15, y + (ch - ui_text_h(style)) / 2 - 1, lbl, C_RED2);
         } else {
-            snprintf(l1, sizeof l1, "ONLINE  ·  %s GAMES", num);
-            if (app.free_known && app.free_bytes > 0) {
-                char fb[24];
-                fmt_bytes(app.free_bytes, fb, sizeof fb);
-                snprintf(l2, sizeof l2, "playable catalogue · links resolved on console  ·  %s free", fb);
-            } else {
-                snprintf(l2, sizeof l2, "playable catalogue · links resolved on console");
-            }
+            ui_circle((float)(cx + 14), (float)(y + ch / 2), 3.6f, C_RED);
+            ui_text(style, cx + 25, y + (ch - ui_text_h(style)) / 2 - 1, lbl, C_TEXT);
         }
+        cx += cw + (compact ? 6 : 10);
+    }
+    return cx - x;
+}
+
+/* left rail: brand, Store / Library / Downloads, category list, status */
+static void draw_topbar(void) {
+    ui_gradient_v(0, 0, RAIL_W, 1080, 0xFF101C15u, 0xFF070C09u);
+    ui_rect(RAIL_W, 0, 1, 1080, 0x22FFFFFFu);
+    ui_gradient_v(RAIL_W, 0, 3, 240, 0xFFC9F531u, 0x00C9F531u);
+
+    draw_brand_mark(26, 30, 54);
+    ui_text(F_TITLE, 94, 30, "PSPKG", C_TEXT);
+    ui_text(F_TINY, 96, 70, "GAME STORE", C_RED);
+
+    const int nx = 18, nw = RAIL_W - 36;
+    const char* names[3] = {"STORE", "LIBRARY", "DOWNLOADS"};
+    int screens[3] = {SCR_CATALOG, SCR_LIBRARY, SCR_DOWNLOADS};
+    int badges[3];
+    badges[0] = 0;
+    badges[1] = app.installed_count;
+    badges[2] = app.ndl_active;
+    if (job_active_now() && badges[2] < 1) badges[2] = 1;
+    int store_active = (app.screen == SCR_CATALOG || app.screen == SCR_DETAIL);
+    int ny = 136;
+    for (int i = 0; i < 3; i++) {
+        int active = (i == 0) ? store_active : (app.screen == screens[i]);
+        if (active) ui_round_rect(nx, ny, nw, 56, 16, C_RED);
+        char b[16] = "";
+        int bw = 0;
+        if (badges[i] > 0) {
+            snprintf(b, sizeof b, "%d", badges[i]);
+            bw = ui_text_w(F_TINY, b) + 16;
+        }
+        int tw = ui_text_w(F_MED, names[i]);
+        int tx = nx + 42;
+        int badge_x = tx + tw + 8;
+        if (bw > 0 && badge_x + bw > nx + nw - 6) {
+            badge_x = nx + nw - 6 - bw;
+            tx = badge_x - 8 - tw;
+            if (tx < nx + 32) tx = nx + 32;
+        }
+        ui_circle((float)(tx - 16), (float)(ny + 28), 4.2f, active ? C_DARK : C_TEXT3);
+        ui_text_clip(F_MED, tx, ny + (56 - ui_text_h(F_MED)) / 2 - 1, nx + nw - tx - (bw ? bw + 12 : 6), names[i],
+                     active ? C_DARK : C_TEXT2);
+        if (bw > 0) {
+            ui_round_rect(badge_x, ny + 16, bw, 24, 12, active ? 0x2E08100Bu : 0x22FFFFFFu);
+            ui_text_center(F_TINY, badge_x + bw / 2, ny + 16 + (24 - ui_text_h(F_TINY)) / 2 - 1, b, active ? C_DARK : C_TEXT);
+        }
+        ny += 64;
+    }
+
+    /* categories */
+    int cy = 364;
+    ui_rect(nx, cy, nw, 1, C_LINE2);
+    ui_text(F_TINY, nx + 6, cy + 18, "CATEGORIES", C_TEXT3);
+    cy += 46;
+    int maxrows = (984 - cy) / 40;
+    if (maxrows < 4) maxrows = 4;
+    int top = 0;
+    if (app.cat_sel >= maxrows) top = app.cat_sel - maxrows + 1;
+    if (top > app.ncats - maxrows) top = app.ncats - maxrows;
+    if (top < 0) top = 0;
+    for (int r = 0; r < maxrows && top + r < app.ncats; r++) {
+        int i = top + r;
+        int sel = (i == app.cat_sel);
+        int y = cy + r * 40;
+        if (sel) {
+            ui_round_rect(nx, y, nw, 36, 10, 0x24C9F531u);
+            ui_round_rect(nx + 8, y + 9, 3, 18, 2, C_RED);
+        }
+        ui_text_clip(F_SM, nx + 20, y + (36 - ui_text_h(F_SM)) / 2 - 1, nw - 80, app.cats[i].name,
+                     sel ? C_RED2 : C_TEXT2);
+        char cnt[16];
+        snprintf(cnt, sizeof cnt, "%d", app.cats[i].count);
+        ui_text_right(F_TINY, nx + nw - 12, y + (36 - ui_text_h(F_TINY)) / 2, cnt, sel ? C_RED : C_MUTED);
+    }
+
+    /* bottom status */
+    int sy = 1012;
+    ui_rect(nx, sy - 14, nw, 1, C_LINE2);
+    if (app.online) {
+        ui_circle(26.0f, (float)(sy + 6), 4.5f, C_RED);
+        char num[32], out[140];
+        fmt_int_commas(app.catalog_count, num, sizeof num);
+        snprintf(out, sizeof out, "ONLINE  ·  %s games", num);
+        ui_text(F_TINY, nx + 24, sy, out, C_TEXT2);
+        char sub[80];
+        if (job_active_now()) {
+            if (!strcmp(app.job_state, "downloading")) {
+                int pct = app.job_total > 0 ? (int)(100.0 * app.job_got / app.job_total) : 0;
+                snprintf(sub, sizeof sub, "Downloading  ·  %d%%", pct);
+            } else if (!strcmp(app.job_state, "installing")) snprintf(sub, sizeof sub, "Installing on PS5");
+            else if (!strcmp(app.job_state, "extracting")) snprintf(sub, sizeof sub, "Unpacking archive");
+            else snprintf(sub, sizeof sub, "Resolving link");
+        } else snprintf(sub, sizeof sub, "v%s  ·  PS5 native", APP_VERSION);
+        ui_text(F_TINY, nx, sy + 24, sub, C_TEXT3);
     } else {
-        dot = C_RED2;
-        snprintf(l1, sizeof l1, "STARTING SERVICE…");
-        snprintf(l2, sizeof l2, "console service · port 34280");
+        ui_circle(26.0f, (float)(sy + 6), 4.5f, C_AMBER);
+        ui_text(F_TINY, nx + 24, sy, "STARTING SERVICE", C_AMBER);
+        ui_text(F_TINY, nx, sy + 24, "pspkgd  ·  port 34280", C_TEXT3);
     }
-    {
-        char usuf[96] = "";
-        if (!strcmp(app.upd_state, "ready") && app.upd_version[0])
-            snprintf(usuf, sizeof usuf, "  ·  update %s ready", app.upd_version);
-        else if (!strcmp(app.upd_state, "downloading") && app.upd_version[0])
-            snprintf(usuf, sizeof usuf, "  ·  downloading update %s", app.upd_version);
-        else if (!strcmp(app.upd_state, "extracting") && app.upd_version[0])
-            snprintf(usuf, sizeof usuf, "  ·  unpacking update %s", app.upd_version);
-        else if (!strcmp(app.upd_state, "available") && app.upd_version[0])
-            snprintf(usuf, sizeof usuf, "  ·  update %s available", app.upd_version);
-        else if (!strcmp(app.upd_state, "checking"))
-            snprintf(usuf, sizeof usuf, "  ·  checking for updates");
-        if (usuf[0]) strncat(l2, usuf, sizeof l2 - strlen(l2) - 1);
-    }
-    int w1 = ui_text_w(F_SM, l1);
-    ui_text_right(F_SM, 1820, 25, l1, C_TEXT2);
-    ui_circle((float)(1820 - w1 - 16), 25.0f + (float)ui_text_h(F_SM) * 0.5f + 1.0f, 5.0f, dot);
-    ui_text_right(F_SMALL, 1820, 58, l2, C_TEXT3);
-    if (app.online && app.crawling && app.crawl_pages > 0 && !app.crawl_retrying &&
-        app.crawl_page < app.crawl_pages) {
-        int pw = 420, px = 1820 - pw, py = 86;
-        draw_progress_pill(px, py, pw, 4, (double)app.crawl_page / (double)app.crawl_pages, C_WHITE);
-    } else if (app.online && app.crawling) {
-        int pw = 420, px = 1820 - pw, py = 86;
-        draw_progress_indeterminate(px, py, pw, 4, C_WHITE);
-    } else if (dl_active) {
-        int pw = 420, px = 1820 - pw, py = 86;
-        draw_progress_pill(px, py, pw, 4, app.job_got / app.job_total, C_GREEN);
-    }
-    ui_rect(0, 100, 1920, 1, C_LINE);
 }
 
 /* ------------------------------------------------------------------ catalog screen */
@@ -2912,21 +2976,21 @@ static void draw_format_badge(int x, int y, const char* fmt, int reserve_top_rig
 }
 
 static void draw_skeleton_catalog(void) {
-    const int mx = 440, mw = 1380;
+    const int mx = CX, mw = CW;
     const int gap_x = 20;
     const int card_w = (mw - gap_x * (COLS - 1)) / COLS;
-    const int cover_h = 300;
+    const int cover_h = 392;
     double t = fmod(now_sec(), 1.2) / 1.2;
     double pulse = sin(t * 3.14159265);
-    uint32_t a_top = (uint32_t)(0x14 + (int)(0x0C * pulse)) << 24 | 0xFFFFFFu;
-    uint32_t a_bot = (uint32_t)(0x08 + (int)(0x06 * pulse)) << 24 | 0xFFFFFFu;
+    uint32_t a_top = (uint32_t)(0x12 + (int)(0x0A * pulse)) << 24 | 0xC9F531u;
+    uint32_t a_bot = (uint32_t)(0x08 + (int)(0x05 * pulse)) << 24 | 0xC9F531u;
     for (int r = 0; r < VIS_ROWS; r++) {
         for (int c = 0; c < COLS; c++) {
             int x = mx + c * (card_w + gap_x);
-            int y = 224 + r * (cover_h + 70);
-            ui_round_rect_grad(x, y, card_w, cover_h, 12, a_top, a_bot);
-            ui_round_rect(x, y + cover_h + 10, card_w * 3 / 4, 14, 7, a_bot);
-            ui_round_rect(x, y + cover_h + 34, card_w / 2, 11, 5, a_bot);
+            int y = 164 + r * (cover_h + 16);
+            ui_round_rect_grad(x, y, card_w, cover_h, 14, a_top, a_bot);
+            ui_round_rect(x + 12, y + cover_h - 46, card_w * 3 / 4, 14, 7, a_bot);
+            ui_round_rect(x + 12, y + cover_h - 24, card_w / 2, 11, 5, a_bot);
         }
     }
 }
@@ -2970,10 +3034,9 @@ static void draw_service_starting(void) {
 
 static void draw_catalog(void) {
     draw_background();
-    /* the selected game's cover washes the backdrop, so moving across the grid
-       changes the mood of the whole screen */
+    /* selected poster washes the whole backdrop */
     if (app.online && app.n > 0 && app.sel >= 0 && app.sel < app.n)
-        draw_ambient_cover(app.items[app.sel].media, 0x50, 0x99050506u, 0xDB050506u);
+        draw_ambient_cover(app.items[app.sel].media, 0x44, 0xA8060A08u, 0xE80E1913u);
     draw_topbar();
 
     if (!app.online) {
@@ -2981,100 +3044,94 @@ static void draw_catalog(void) {
         return;
     }
 
-    draw_catalog_sidebar(100, 136, 310);
-
-    const int mx = 440, mw = 1380;
+    const int mx = CX, mw = CW;
     const char* cat_name = app.cat_sel < app.ncats ? app.cats[app.cat_sel].name : "All Games";
     char heading[160];
     if (app.search[0]) snprintf(heading, sizeof heading, "Search: %s", app.search);
     else snprintf(heading, sizeof heading, "%s", cat_name);
-    ui_text_clip(F_H1, mx, 120, 1120, heading, C_TEXT);
-    char num[32], sub[160];
+    ui_text_clip(F_HERO, mx, 30, 1040, heading, C_TEXT);
+
+    char num[32], sub[220];
     fmt_int_commas(app.total, num, sizeof num);
-    if (app.search[0]) {
-        snprintf(sub, sizeof sub, "%s result%s for \"%s\"", num, app.total == 1 ? "" : "s", app.search);
-    } else if (app.n > 0 && app.n < app.total) {
+    if (app.search[0]) snprintf(sub, sizeof sub, "%s result%s for \"%s\"", num, app.total == 1 ? "" : "s", app.search);
+    else if (app.n > 0 && app.n < app.total) {
         char loaded[32];
         fmt_int_commas(app.n, loaded, sizeof loaded);
         snprintf(sub, sizeof sub, "%s games  ·  %s loaded so far", num, loaded);
-    } else {
-        snprintf(sub, sizeof sub, "%s games", num);
-    }
-    ui_text_clip(F_SM, mx + 2, 184, 1120, sub, C_TEXT3);
+    } else snprintf(sub, sizeof sub, "%s games", num);
+    ui_text(F_TINY, mx + 2, 114, "PSPKG GAME CATALOGUE", C_RED);
+    ui_text_clip(F_SMALL, mx + 2 + ui_text_w(F_TINY, "PSPKG GAME CATALOGUE") + 16, 112, 700, sub, C_TEXT3);
 
-    /* sort pill (Triangle cycles) */
-    const char* sort_lbl = app.sort_idx == 1 ? "Z → A" : app.sort_idx == 2 ? "NEWEST" : "A → Z";
-    int pw = 238, ph = 52, px = 1820 - pw, py = 132;
-    ui_round_rect(px, py, pw, ph, 26, C_FIELD);
-    ui_round_rect_outline(px, py, pw, ph, 26, 1, 0x22FFFFFFu);
-    ui_text(F_SM, px + 24, py + (ph - ui_text_h(F_SM)) / 2 - 1, "Sort", C_TEXT3);
-    ui_text(F_MED, px + 84, py + (ph - ui_text_h(F_MED)) / 2 - 1, sort_lbl, C_TEXT);
+    /* sort pill (Triangle cycles) + search pill (L3) top-right */
+    const int ph = 52, py = 44;
+    const char* sort_lbl = app.sort_idx == 1 ? "Z – A" : app.sort_idx == 2 ? "NEWEST" : "A – Z";
+    int pw = 228, px = CR - pw;
+    ui_round_rect(px, py, pw, ph, 14, C_PANEL);
+    ui_round_rect_outline(px, py, pw, ph, 14, 1, C_LINE);
+    ui_circle((float)(px + 22), (float)(py + ph / 2), 4.0f, C_RED);
+    ui_text(F_TINY, px + 36, py + (ph - ui_text_h(F_TINY)) / 2 - 1, "SORT", C_TEXT3);
+    ui_text(F_MED, px + 88, py + (ph - ui_text_h(F_MED)) / 2 - 1, sort_lbl, C_TEXT);
     {
-        float cx2 = (float)(px + pw - 30), cy2 = (float)(py + ph / 2);
+        float cx2 = (float)(px + pw - 26), cy2 = (float)(py + ph / 2);
         ui_line(cx2 - 6.0f, cy2 - 3.0f, cx2, cy2 + 3.0f, 2.0f, C_TEXT2);
         ui_line(cx2, cy2 + 3.0f, cx2 + 6.0f, cy2 - 3.0f, 2.0f, C_TEXT2);
     }
-    /* search pill (L3 opens the on-screen keyboard) */
     {
-        int qw = 320, qx = px - qw - 14;
-        ui_round_rect(qx, py, qw, ph, 26, C_FIELD);
-        ui_round_rect_outline(qx, py, qw, ph, 26, 1, 0x22FFFFFFu);
-        ui_ring((float)(qx + 27), (float)(py + ph / 2 - 1), 7.0f, 2.0f, C_TEXT3);
-        ui_line((float)(qx + 32), (float)(py + ph / 2 + 4), (float)(qx + 38), (float)(py + ph / 2 + 10), 2.0f, C_TEXT3);
-        if (app.search[0]) ui_text_clip(F_MED, qx + 52, py + (ph - ui_text_h(F_MED)) / 2 - 1, qw - 72, app.search, C_TEXT);
-        else ui_text(F_SM, qx + 52, py + (ph - ui_text_h(F_SM)) / 2 - 1, "Press L3 to search", C_TEXT3);
+        int qw = 330, qx = px - qw - 14;
+        ui_round_rect(qx, py, qw, ph, 14, C_PANEL);
+        ui_round_rect_outline(qx, py, qw, ph, 14, 1, C_LINE);
+        ui_ring((float)(qx + 28), (float)(py + ph / 2 - 1), 7.0f, 2.0f, C_RED);
+        ui_line((float)(qx + 33), (float)(py + ph / 2 + 4), (float)(qx + 39), (float)(py + ph / 2 + 10), 2.0f, C_RED);
+        if (app.search[0]) ui_text_clip(F_MED, qx + 54, py + (ph - ui_text_h(F_MED)) / 2 - 1, qw - 72, app.search, C_TEXT);
+        else ui_text(F_SM, qx + 54, py + (ph - ui_text_h(F_SM)) / 2 - 1, "Search games  ·  L3", C_TEXT3);
     }
     if (app.cat_pending && app.n > 0)
-        ui_text_right(F_SMALL, 1820, 192, "Loading more…", C_TEXT3);
+        ui_text_right(F_SMALL, CR, 106, "Loading more…", C_TEXT3);
 
     hint_t hints[8];
     int nh = 0;
 
     if (app.n == 0) {
+        const int cxm = mx + mw / 2;
         if (app.cat_err[0]) {
-            ui_text_center(F_TITLE, 960, 470, "Could not load the catalogue", C_TEXT);
-            ui_text_center(F_SM, 960, 520, app.cat_err, C_TEXT3);
+            ui_text_center(F_TITLE, cxm, 430, "Could not load the catalogue", C_TEXT);
+            ui_text_center(F_SM, cxm, 478, app.cat_err, C_TEXT3);
         } else if (app.search[0] && app.gen_loaded == app.gen && !app.cat_pending) {
-            ui_text_center(F_H1, 1110, 460, "No games match your search", C_TEXT);
-            ui_text_center(F_SM, 1110, 528, "Press L3 to change or clear the search.", C_TEXT3);
+            ui_text_center(F_HERO, cxm, 420, "No games match", C_TEXT);
+            ui_text_center(F_SM, cxm, 498, "Press L3 to change or clear the search.", C_TEXT3);
         } else if (app.catalog_count == 0 && app.crawling) {
-            ui_text_center(F_H1, 1110, 430, "Building the console catalogue", C_TEXT);
+            ui_text_center(F_H1, cxm, 410, "Building the console catalogue", C_TEXT);
             if (app.crawl_retrying) {
-                ui_text_center(F_SM, 1110, 500,
-                               app.crawl_err[0] ? "Connection problem - retrying automatically" : "Retrying...",
-                               C_TEXT2);
-                if (app.crawl_err[0])
-                    ui_text_center(F_SMALL, 1110, 536, app.crawl_err, C_AMBER);
-                draw_progress_indeterminate(810, 590, 600, 10, C_WHITE);
-                ui_text_center(F_SMALL, 1110, 640, "The store retries by itself - no need to restart the app.", C_TEXT3);
+                ui_text_center(F_SM, cxm, 480, app.crawl_err[0] ? "Connection problem - retrying automatically" : "Retrying…", C_TEXT2);
+                draw_progress_indeterminate(cxm - 300, 560, 600, 10, C_RED);
+                ui_text_center(F_SMALL, cxm, 600, "The store retries by itself - no need to restart the app.", C_TEXT3);
             } else if (app.crawl_pages > 0 && app.crawl_page < app.crawl_pages) {
                 char line[128];
                 snprintf(line, sizeof line, "page %d / %d", app.crawl_page, app.crawl_pages);
-                ui_text_center(F_SM, 1110, 500, line, C_TEXT2);
-                draw_progress_pill(810, 550, 600, 10, (double)app.crawl_page / app.crawl_pages, C_WHITE);
-                if (app.crawl_err[0]) ui_text_center(F_SMALL, 1110, 584, app.crawl_err, C_AMBER);
-                else ui_text_center(F_SMALL, 1110, 584, "Games and cover art are fetched directly on the console.", C_TEXT3);
+                ui_text_center(F_SM, cxm, 480, line, C_TEXT2);
+                draw_progress_pill(cxm - 300, 530, 600, 10, (double)app.crawl_page / app.crawl_pages, C_RED);
+                ui_text_center(F_SMALL, cxm, 564, "Games and cover art are fetched directly on the console.", C_TEXT3);
             } else {
-                ui_text_center(F_SM, 1110, 500, "starting the sources...", C_TEXT2);
-                draw_progress_indeterminate(810, 550, 600, 10, C_WHITE);
-                ui_text_center(F_SMALL, 1110, 584, "Games and cover art are fetched directly on the console.", C_TEXT3);
+                ui_text_center(F_SM, cxm, 480, "starting the sources…", C_TEXT2);
+                draw_progress_indeterminate(cxm - 300, 530, 600, 10, C_RED);
+                ui_text_center(F_SMALL, cxm, 564, "Games and cover art are fetched directly on the console.", C_TEXT3);
             }
         } else if (app.catalog_count == 0 && (app.verifying || app.verify_pending > 0)) {
-            ui_text_center(F_H1, 1110, 430, "Checking game links on console", C_TEXT);
+            ui_text_center(F_H1, cxm, 410, "Checking game links on console", C_TEXT);
             char line[128];
             snprintf(line, sizeof line, "%d games still being checked", app.verify_pending);
-            ui_text_center(F_SM, 1110, 500, line, C_TEXT2);
-            draw_progress_pill(810, 550, 600, 10,
+            ui_text_center(F_SM, cxm, 480, line, C_TEXT2);
+            draw_progress_pill(cxm - 300, 530, 600, 10,
                                app.catalog_total > 0 ? (double)(app.catalog_total - app.verify_pending) / app.catalog_total : 0,
-                               C_WHITE);
-            ui_text_center(F_SMALL, 1110, 584, "Only games with an automatic console download are kept.", C_TEXT3);
+                               C_RED);
+            ui_text_center(F_SMALL, cxm, 564, "Only games with an automatic console download are kept.", C_TEXT3);
         } else if (app.catalog_count == 0 && app.crawl_err[0]) {
-            ui_text_center(F_H1, 1110, 430, "Catalogue could not refresh", C_TEXT);
-            ui_text_center(F_SM, 1110, 500, app.crawl_err, C_TEXT3);
-            ui_text_center(F_SMALL, 1110, 560, "The store retries automatically - check the console's internet connection.", C_TEXT3);
+            ui_text_center(F_H1, cxm, 410, "Catalogue could not refresh", C_TEXT);
+            ui_text_center(F_SM, cxm, 480, app.crawl_err, C_TEXT3);
+            ui_text_center(F_SMALL, cxm, 540, "The store retries automatically - check the console's internet connection.", C_TEXT3);
         } else if (app.gen_loaded == app.gen) {
-            ui_text_center(F_H1, 1110, 460, "Nothing in this category yet", C_TEXT);
-            ui_text_center(F_SM, 1110, 528, "Pick another category on the left.", C_TEXT3);
+            ui_text_center(F_H1, cxm, 430, "Nothing in this category yet", C_TEXT);
+            ui_text_center(F_SM, cxm, 498, "Pick another category on the left.", C_TEXT3);
         } else {
             draw_skeleton_catalog();
         }
@@ -3089,36 +3146,72 @@ static void draw_catalog(void) {
         return;
     }
 
-    /* 6 x 2 cover grid */
+    /* poster wall: 5 x 2 tall posters */
     const int gap_x = 20;
     const int card_w = (mw - gap_x * (COLS - 1)) / COLS;
-    const int cover_h = 300;
-    const int caption_h = 56;
-    const int row_step = cover_h + caption_h + 14;
-    const int gy0 = 224;
+    const int cover_h = 392;
+    const int row_gap = 16;
+    const int gy0 = 164;
 
     for (int r = 0; r < VIS_ROWS; r++) {
         for (int c = 0; c < COLS; c++) {
             int idx = (app.top_row + r) * COLS + c;
             if (idx >= app.n) break;
             cat_item_t* it = &app.items[idx];
-            int x = mx + c * (card_w + gap_x);
-            int y = gy0 + r * row_step;
             int sel = (idx == app.sel);
-            /* the focused tile lifts out of the grid a few pixels with a soft
-               drop shadow underneath, like it floats above its neighbours */
-            int ex = sel ? 4 : 0;
+            int x = mx + c * (card_w + gap_x);
+            int y = gy0 + r * (cover_h + row_gap);
+            int lift = sel ? 5 : 0;
+            int px = x, py2 = y - lift;
             if (sel) {
-                ui_round_rect(x - ex - 6, y - ex + 10, card_w + ex * 2 + 12, cover_h + ex * 2, 22, 0x36000000u);
-                draw_focus_glow(x - ex, y - ex, card_w + ex * 2, cover_h + ex * 2, 14);
+                ui_round_rect(px + 4, py2 + cover_h - 6, card_w - 8, 26, 13, 0x66000000u);
+                ui_round_rect_outline(px - 9, py2 - 9, card_w + 18, cover_h + 18, 24, 7, 0x30C9F531u);
+                ui_round_rect_outline(px - 4, py2 - 4, card_w + 8, cover_h + 8, 20, 3, C_RED);
             }
-            draw_cover_art(it->media, it->title, x - ex, y - ex, card_w + ex * 2, cover_h + ex * 2, sel);
-            if (sel) draw_focus_ring(x - ex, y - ex, card_w + ex * 2, cover_h + ex * 2, 14);
-            draw_format_badge(x - ex + 10, y - ex + 10, it->fmt[0] ? it->fmt : "FPKG", 0);
+            cover_entry_t* ce = it->media > 0 ? cover_find(it->media) : NULL;
+            if (ce && ce->tex) {
+                unsigned int age = SDL_GetTicks() - ce->born;
+                if (ce->born && age < 240u) {
+                    int a = (int)(255u * age / 240u);
+                    if (a < 0) a = 0;
+                    ui_img_draw_cover_alpha(ce->tex, ce->w, ce->h, px, py2, card_w, cover_h, a);
+                } else {
+                    ui_img_draw_cover(ce->tex, ce->w, ce->h, px, py2, card_w, cover_h);
+                }
+            } else {
+                draw_cover_placeholder(px, py2, card_w, cover_h, it->title);
+            }
+            if (!sel) ui_rect(px, py2, card_w, cover_h, 0x22000000u);
+            ui_gradient_v(px, py2 + cover_h - 138, card_w, 138, 0x00000000u, 0xF2070C09u);
+            ui_rect(px, py2, card_w, 1, 0x22FFFFFFu);
+            ui_rect(px, py2, 1, cover_h, 0x22FFFFFFu);
+            ui_rect(px + card_w - 1, py2, 1, cover_h, 0x22FFFFFFu);
 
-            int ty = y + cover_h + 11;
-            ui_text_clip(F_SM, x, ty, card_w, it->title, sel ? C_TEXT : C_TEXT2);
+            int chip_left = px + card_w - 10;
+            {
+                char fshort[10];
+                const char* src = it->fmt[0] ? it->fmt : "FPKG";
+                size_t n = 0;
+                while (src[n] && src[n] != ' ' && n + 1 < sizeof fshort) { fshort[n] = src[n]; n++; }
+                fshort[n] = 0;
+                int w2 = ui_text_w(F_TINY, fshort) + 18;
+                int bx = chip_left - w2;
+                ui_round_rect(bx, py2 + 10, w2, 26, 8, 0xCC07100Bu);
+                ui_round_rect_outline(bx, py2 + 10, w2, 26, 8, 1, 0x30FFFFFFu);
+                ui_text(F_TINY, bx + 9, py2 + 10 + (26 - ui_text_h(F_TINY)) / 2 - 1, fshort, C_TEXT);
+                chip_left = bx - 6;
+            }
+            {
+                int ps4 = it->id >= 10000000;
+                const char* pl = ps4 ? "PS4" : "PS5";
+                int w2 = ui_text_w(F_TINY, pl) + 18;
+                int bx = chip_left - w2;
+                ui_round_rect(bx, py2 + 10, w2, 26, 8, ps4 ? 0xFFE7E2CFu : C_RED);
+                ui_text(F_TINY, bx + 9, py2 + 10 + (26 - ui_text_h(F_TINY)) / 2 - 1, pl, C_DARK);
+            }
+            if (it->hosts[0]) draw_host_chips(it->hosts, px + 10, py2 + 44, 1, px + card_w - 10);
 
+            ui_text_clip(F_SM, px + 12, py2 + cover_h - 64, card_w - 24, it->title, sel ? C_TEXT : 0xFFE4ECE5u);
             char line2[96] = {0};
             uint32_t l2col = C_TEXT3;
             if (app.job_id > 0 && app.job_wp == it->id && app.job_state[0] && !job_terminal(app.job_state)) {
@@ -3133,10 +3226,10 @@ static void draw_catalog(void) {
                 } else if (!strcmp(app.job_state, "extracting"))
                     snprintf(line2, sizeof line2, "Unpacking…");
                 else if (!strcmp(app.job_state, "installing"))
-                    snprintf(line2, sizeof line2, "Installing...");
+                    snprintf(line2, sizeof line2, "Installing on PS5…");
                 else if (!strcmp(app.job_state, "paused"))
                     snprintf(line2, sizeof line2, "Paused");
-                l2col = C_TEXT2;
+                l2col = C_RED2;
             } else if (it->ready) {
                 snprintf(line2, sizeof line2, "Installed");
                 l2col = C_GREEN;
@@ -3145,26 +3238,25 @@ static void draw_catalog(void) {
             }
             if (line2[0]) {
                 if (l2col == C_GREEN) {
-                    ui_circle((float)(x + 4), (float)(ty + 36 + 9), 3.5f, C_GREEN);
-                    ui_text(F_SMALL, x + 14, ty + 34, line2, l2col);
+                    ui_circle((float)(px + 17), (float)(py2 + cover_h - 26), 3.5f, C_GREEN);
+                    ui_text(F_TINY, px + 26, py2 + cover_h - 36, line2, l2col);
                 } else {
-                    ui_text(F_SMALL, x, ty + 34, line2, l2col);
+                    ui_text(F_TINY, px + 12, py2 + cover_h - 36, line2, l2col);
                 }
             }
         }
     }
 
-    /* slim scroll rail on the right edge of the grid: position in the whole
-       list (bright thumb) and how much of the catalogue is loaded (faint bar) */
+    /* thin position rail on the right edge */
     if (app.total > VIS_ROWS * COLS) {
-        const int rx = 1842, rw = 4;
-        const int ry = gy0, rh = cover_h + row_step;
+        const int rx = CR + 10, rw = 4;
+        const int ry = gy0, rh = cover_h + row_gap + cover_h;
         int rows_total = (app.total + COLS - 1) / COLS;
         if (rows_total < VIS_ROWS) rows_total = VIS_ROWS;
-        ui_round_rect(rx, ry, rw, rh, rw / 2, 0x1CFFFFFFu);
+        ui_round_rect(rx, ry, rw, rh, 2, 0x1AFFFFFFu);
         int loaded_h = (int)((double)rh * (double)app.n / (double)app.total);
         if (loaded_h > rh) loaded_h = rh;
-        if (loaded_h > 6) ui_round_rect(rx, ry, rw, loaded_h, rw / 2, 0x33FFFFFFu);
+        if (loaded_h > 6) ui_round_rect(rx, ry, rw, loaded_h, 2, 0x2EFFFFFFu);
         int thumb_h = (int)((double)rh * (double)VIS_ROWS / (double)rows_total);
         if (thumb_h < 34) thumb_h = 34;
         if (thumb_h > rh) thumb_h = rh;
@@ -3174,7 +3266,7 @@ static void draw_catalog(void) {
         if (tr < 0) tr = 0;
         if (tr > max_top) tr = max_top;
         int ty = ry + (int)((double)(rh - thumb_h) * (double)tr / (double)max_top);
-        ui_round_rect(rx - 2, ty, rw + 4, thumb_h, (rw + 4) / 2, 0xE6FFFFFFu);
+        ui_round_rect(rx - 2, ty, rw + 4, thumb_h, 3, C_RED);
     }
 
     hints[nh++] = (hint_t){BTN_CROSS, BTN_NONE, "Open game"};
@@ -3224,7 +3316,7 @@ static void draw_search_overlay(void) {
             int sel = (app.search_kr == r && app.search_kc == c);
             int is_del = !strcmp(k, "DEL");
             if (sel) ui_round_rect(x - 3, y - 3, kw + 6, kh + 6, 18, 0xFFFFFFFFu);
-            ui_round_rect(x, y, kw, kh, 15, sel ? C_WHITE : (is_del ? 0x225FE02Au : C_FIELD));
+            ui_round_rect(x, y, kw, kh, 15, sel ? C_RED : (is_del ? 0x22C9F531u : C_FIELD));
             if (!sel) ui_round_rect_outline(x, y, kw, kh, 15, 1, 0x22FFFFFFu);
             uint32_t col = sel ? C_DARK : (is_del ? C_RED2 : C_TEXT);
             int tw = ui_text_w(F_MED, k);
@@ -3238,8 +3330,8 @@ static void draw_search_overlay(void) {
     for (int c = 0; c < 3; c++) {
         int sel = (app.search_kr == 4 && app.search_kc == c);
         if (sel) ui_round_rect(bx - 3, by - 3, bw[c] + 6, kh + 6, 18, 0xFFFFFFFFu);
-        ui_round_rect(bx, by, bw[c], kh, 15, sel ? C_WHITE : (c == 2 ? 0x2B46D6B0u : C_FIELD));
-        if (!sel) ui_round_rect_outline(bx, by, bw[c], kh, 15, 1, c == 2 ? 0x8046D6B0u : 0x22FFFFFFu);
+        ui_round_rect(bx, by, bw[c], kh, 15, sel ? C_RED : (c == 2 ? 0x2B4FE3B0u : C_FIELD));
+        if (!sel) ui_round_rect_outline(bx, by, bw[c], kh, 15, 1, c == 2 ? 0x804FE3B0u : 0x22FFFFFFu);
         uint32_t col = sel ? C_DARK : (c == 2 ? C_GREEN : C_TEXT);
         int tw = ui_text_w(F_MED, KB_BOTTOM[c]);
         ui_text(F_MED, bx + (bw[c] - tw) / 2, by + (kh - ui_text_h(F_MED)) / 2 - 1, KB_BOTTOM[c], col);
@@ -3257,73 +3349,40 @@ static void draw_search_overlay(void) {
 
 /* ------------------------------------------------------------------ detail screen */
 
-static void draw_option_row(int x, int y, int w, int h, option_t* o, int sel) {
-    if (sel) draw_focus_glow(x, y, w, h, 16);
-    ui_round_rect(x, y, w, h, 16, sel ? C_FIELD_OPEN : C_FIELD);
-    if (sel) draw_focus_ring(x, y, w, h, 16);
+static void draw_option_row(int x, int y, int w, int h, option_t* o, int sel, int idx) {
+    if (sel) ui_round_rect_outline(x - 5, y - 5, w + 10, h + 10, 17, 5, 0x22C9F531u);
+    ui_round_rect_grad(x, y, w, h, 14, sel ? 0xFF1D2D20u : 0xFF13201A, sel ? 0xFF101C14u : 0xFF0C1510u);
+    ui_round_rect_outline(x, y, w, h, 14, sel ? 2 : 1, sel ? C_RED : 0x1FFFFFFFu);
 
-    const char* klabel = "GAME";
-    uint32_t kcol = C_RED;
-    if (!strcmp(o->kind, "update")) { klabel = "UPDATE"; kcol = C_AMBER; }
-    else if (!strcmp(o->kind, "dlc")) { klabel = "DLC"; kcol = C_PURPLE; }
+    char num[8];
+    snprintf(num, sizeof num, "%02d", idx + 1);
+    ui_text(F_MED, x + 18, y + (h - ui_text_h(F_MED)) / 2 - 1, num, sel ? C_RED : C_MUTED);
 
-    int kw = ui_text_w(F_TINY, klabel) + 22;
-    int kx = x + 22, ky = y + (h - 28) / 2;
-    ui_round_rect(kx, ky, kw, 28, 8, (kcol & 0x00FFFFFFu) | 0x2B000000u);
-    ui_round_rect_outline(kx, ky, kw, 28, 8, 1, (kcol & 0x00FFFFFFu) | 0x99000000u);
-    ui_text(F_TINY, kx + (kw - ui_text_w(F_TINY, klabel)) / 2, ky + (28 - ui_text_h(F_TINY)) / 2 - 1, klabel, kcol);
+    int tx = x + 66;
+    int pill_w = sel ? 150 : 0;
+    int avail = w - (tx - x) - 22 - pill_w;
+    if (avail < 120) avail = 120;
+    ui_text_clip(F_MED, tx, y + 9, avail, o->label[0] ? o->label : "Download", C_TEXT);
 
-    char host[64];
-    const char* hs = o->host[0] ? o->host : "LINK";
-    size_t hl = strlen(hs);
-    if (hl >= sizeof host - 4) hl = sizeof host - 5;
-    for (size_t i = 0; i < hl; i++) host[i] = (char)toupper((unsigned char)hs[i]);
-    host[hl] = 0;
-    if (!strcasecmp(host, "PSPKG")) snprintf(host, sizeof host, "PSPKG.COM");
-
-    int hx = kx + kw + 18;
-    ui_text(F_TITLE, hx, y + 10, host, C_TEXT);
-    int badge_x = hx + ui_text_w(F_TITLE, host) + 12;
-    if (o->fmt[0]) {
-        char fshort[16];
-        size_t fn = 0;
-        while (o->fmt[fn] && o->fmt[fn] != ' ' && o->fmt[fn] != '/' && fn + 1 < sizeof fshort) {
-            fshort[fn] = (char)toupper((unsigned char)o->fmt[fn]);
-            fn++;
-        }
-        fshort[fn] = 0;
-        int fw = ui_text_w(F_TINY, fshort) + 18;
-        ui_round_rect(badge_x, y + 17, fw, 24, 7, 0x225FE02Au);
-        ui_round_rect_outline(badge_x, y + 17, fw, 24, 7, 1, 0x995FE02Au);
-        ui_text(F_TINY, badge_x + (fw - ui_text_w(F_TINY, fshort)) / 2,
-                y + 17 + (24 - ui_text_h(F_TINY)) / 2 - 1, fshort, C_RED2);
-        badge_x += fw + 8;
+    char sub[280] = "";
+    {
+        size_t n = 0;
+        const char* add = o->fmt[0] ? o->fmt : "";
+        if (add[0]) { n += (size_t)snprintf(sub + n, sizeof sub - n, "%s", add); }
+        if (o->version[0] && n + 3 < sizeof sub) n += (size_t)snprintf(sub + n, sizeof sub - n, "%sv%s", n ? "  ·  " : "", o->version);
+        if (o->region[0] && n + 3 < sizeof sub) n += (size_t)snprintf(sub + n, sizeof sub - n, "%s%s", n ? "  ·  " : "", o->region);
+        if (o->tid[0] && n + 3 < sizeof sub) n += (size_t)snprintf(sub + n, sizeof sub - n, "%s%s", n ? "  ·  " : "", o->tid);
+        if (o->size[0] && n + 3 < sizeof sub) n += (size_t)snprintf(sub + n, sizeof sub - n, "%s%s", n ? "  ·  " : "", o->size);
     }
-    if (o->mirror) {
-        const char* ml = "MIRROR";
-        int mw = ui_text_w(F_TINY, ml) + 18;
-        ui_round_rect_outline(badge_x, y + 17, mw, 24, 7, 1, 0x33FFFFFFu);
-        ui_text(F_TINY, badge_x + (mw - ui_text_w(F_TINY, ml)) / 2, y + 17 + (24 - ui_text_h(F_TINY)) / 2 - 1, ml,
-                C_TEXT3);
-    }
-
-    char sub[260];
-    snprintf(sub, sizeof sub, "%s%s%s", o->label[0] ? o->label : "Download",
-             o->size[0] ? "  ·  " : "", o->size[0] ? o->size : "");
-    int right_reserve = sel ? 200 : 24;
-    int avail = (x + w - right_reserve) - hx;
-    if (avail < 40) avail = 40;
-    ui_text_clip(F_SMALL, hx, y + 47, avail, sub, C_TEXT3);
+    if (sub[0]) ui_text_clip(F_TINY, tx, y + 38, avail, sub, C_TEXT3);
 
     if (sel) {
-        const char* lbl = "Download";
-        int pw = ui_text_w(F_MED, lbl) + 52;
-        if (pw < 150) pw = 150;
-        int ph = 44;
-        int px = x + w - 22 - pw;
-        int py = y + (h - ph) / 2;
-        ui_round_rect(px, py, pw, ph, 22, C_WHITE);
-        ui_text(F_MED, px + (pw - ui_text_w(F_MED, lbl)) / 2, py + (ph - ui_text_h(F_MED)) / 2 - 1, lbl, C_DARK);
+        const char* lbl = "DOWNLOAD";
+        int pw = ui_text_w(F_TINY, lbl) + 36;
+        if (pw < 118) pw = 118;
+        int px = x + w - 18 - pw, py = y + (h - 30) / 2;
+        ui_round_rect(px, py, pw, 30, 15, C_RED);
+        ui_text_center(F_TINY, px + pw / 2, py + (30 - ui_text_h(F_TINY)) / 2 - 1, lbl, C_DARK);
     }
 }
 
@@ -3331,17 +3390,17 @@ static void draw_job_panel(int x, int y, int w, int h) {
     const char* st = app.job_state;
     uint32_t accent = C_TEXT;
     if (!strcmp(st, "browser")) accent = C_BLUE;
-    else if (!strcmp(st, "downloading")) accent = C_WHITE;
+    else if (!strcmp(st, "downloading")) accent = C_RED;
     else if (!strcmp(st, "extracting")) accent = C_AMBER;
     else if (!strcmp(st, "installing")) accent = C_GREEN;
     else if (!strcmp(st, "paused")) accent = C_AMBER;
     else if (!strcmp(st, "done")) accent = C_GREEN;
-    else if (!strcmp(st, "failed")) accent = C_RED2;
+    else if (!strcmp(st, "failed")) accent = 0xFFFF8A8Au;
     else if (!strcmp(st, "cancelled")) accent = C_MUTED;
 
-    ui_round_rect_grad(x, y, w, h, 20, 0xFF1C1C20u, 0xFF111113u);
-    ui_round_rect_outline(x, y, w, h, 20, 1, C_LINE);
-    ui_round_rect(x + 18, y + 20, 5, h - 40, 3, accent);
+    ui_round_rect_grad(x, y, w, h, 18, 0xFF15241Bu, 0xFF0C1510u);
+    ui_round_rect_outline(x, y, w, h, 18, 1, C_LINE);
+    ui_round_rect(x + 16, y + 20, 5, h - 40, 2, accent);
 
     int tx = x + 46, ty = y + 20;
     int innerw = w - 46 - 32;
@@ -3355,11 +3414,16 @@ static void draw_job_panel(int x, int y, int w, int h) {
             ui_text_clip(F_SMALL, tx, ty + 110, innerw, "The browser window could not open on this console.", C_RED2);
     } else if (!strcmp(st, "downloading")) {
         ui_text(F_TITLE, tx, ty, "Downloading on console", C_TEXT);
+        if (app.job_host[0] && strcmp(app.job_host, "pspkg.com")) {
+            char vb[80];
+            snprintf(vb, sizeof vb, "via %s", app.job_host);
+            ui_text(F_SMALL, tx + ui_text_w(F_TITLE, "Downloading on console") + 18, ty + 12, vb, C_RED2);
+        }
         int pct = app.job_total > 0 ? (int)(100.0 * app.job_got / app.job_total) : 0;
         char pb[32];
         snprintf(pb, sizeof pb, "%d%%", pct);
-        ui_text_right(F_TITLE, x + w - 32, ty, pb, C_TEXT);
-        draw_progress_pill(tx, y + 106, innerw, 12, app.job_total > 0 ? app.job_got / app.job_total : 0, C_WHITE);
+        ui_text_right(F_TITLE, x + w - 32, ty, pb, C_RED);
+        draw_progress_pill(tx, y + 106, innerw, 12, app.job_total > 0 ? app.job_got / app.job_total : 0, C_RED);
         char a[32], b[32];
         fmt_bytes(app.job_got, a, sizeof a);
         fmt_bytes(app.job_total, b, sizeof b);
@@ -3419,7 +3483,7 @@ static void draw_job_panel(int x, int y, int w, int h) {
         char a[32], b[32];
         fmt_bytes(app.job_got, a, sizeof a);
         fmt_bytes(app.job_total, b, sizeof b);
-        snprintf(line, sizeof line, "%s  ·  %s / %s  ·  Cross to resume  ·  Circle to cancel",
+        snprintf(line, sizeof line, "%s  ·  %s / %s  ·  Cross to resume  ·  Square to cancel",
                  app.job_saved[0] ? app.job_saved : "Download", a, b);
         ui_text_clip(F_SMALL, tx, y + 132, innerw, line, C_TEXT3);
     } else if (!strcmp(st, "done")) {
@@ -3428,7 +3492,7 @@ static void draw_job_panel(int x, int y, int w, int h) {
         if (app.job_saved[0]) ui_text_clip(F_SMALL, tx, ty + 86, innerw, app.job_saved, C_TEXT3);
         ui_text(F_SMALL, tx, ty + 116, "If it is not in the Game Library yet, give the PS5 a moment to finish.", C_TEXT3);
     } else if (!strcmp(st, "failed")) {
-        ui_text(F_TITLE, tx, ty, "Failed", C_RED2);
+        ui_text(F_TITLE, tx, ty, "Failed", 0xFFFF8A8Au);
         ui_text_wrap(F_SM, tx, ty + 44, innerw, 2, app.job_err[0] ? app.job_err : app.job_msg, C_TEXT2);
         ui_text(F_SMALL, tx, ty + 126, "Press Cross on a download option to try again.", C_AMBER);
     } else if (!strcmp(st, "cancelled")) {
@@ -3442,103 +3506,131 @@ static void draw_job_panel(int x, int y, int w, int h) {
         char meta[128];
         char sz[32] = "";
         if (app.job_total > 0) fmt_bytes(app.job_total, sz, sizeof sz);
-        snprintf(meta, sizeof meta, "%s%s%s", app.job_fmt[0] ? app.job_fmt : "",
-                 sz[0] ? "  ·  " : "", sz);
+        if (app.job_fmt[0] && sz[0]) snprintf(meta, sizeof meta, "%s  ·  %s", app.job_fmt, sz);
+        else snprintf(meta, sizeof meta, "%s%s", app.job_fmt[0] ? app.job_fmt : "", sz);
         ui_text_clip(F_TINY, tx, y + 152, innerw, meta, app.job_fmt[0] ? C_TEXT2 : C_TEXT3);
     }
 }
 
 static int draw_chip(int x, int y, const char* text, uint32_t fg) {
     int tw = ui_text_w(F_SMALL, text);
-    int w = tw + 30, h = 34;
-    ui_round_rect(x, y, w, h, 17, 0x16FFFFFFu);
-    ui_round_rect_outline(x, y, w, h, 17, 1, 0x24FFFFFFu);
-    ui_text(F_SMALL, x + 15, y + (h - ui_text_h(F_SMALL)) / 2 - 1, text, fg);
+    int w = tw + 40, h = 34;
+    ui_round_rect(x, y, w, h, 10, 0x1CFFFFFFu);
+    ui_round_rect_outline(x, y, w, h, 10, 1, 0x26FFFFFFu);
+    ui_circle((float)(x + 15), (float)(y + h / 2), 3.2f, C_RED);
+    ui_text(F_SMALL, x + 26, y + (h - ui_text_h(F_SMALL)) / 2 - 1, text, fg);
     return w;
 }
 
 static void draw_detail(void) {
     detail_t* d = &app.d;
     draw_background();
-    draw_ambient_cover(d->media, 0x6E, 0xB4050506u, 0xE0050506u);
+    draw_ambient_cover(d->media, 0x4C, 0xA8060A08u, 0xEE0E1913u);
     draw_topbar();
 
-    /* left cover panel with a soft drop shadow and glass rim */
-    const int cx = 100, cy = 146, cw = 400, ch = 600;
-    ui_round_rect(cx - 8, cy + 4, cw + 16, ch + 18, 26, 0x30000000u);
-    ui_round_rect_outline(cx - 10, cy - 10, cw + 20, ch + 20, 20, 8, 0x08FFFFFFu);
-    draw_cover_art(d->media, d->title, cx, cy, cw, ch, 0);
-    draw_format_badge(cx + 12, cy + 12, d->formats[0] ? d->formats : "FPKG", 0);
+    /* poster on the left, framed in lime */
+    const int px = CX + 6, py = 150, pw = 430, ph = 616;
+    ui_round_rect(px - 14, py + 12, pw + 28, ph + 22, 26, 0x66000000u);
+    ui_round_rect_outline(px - 7, py - 7, pw + 14, ph + 14, 22, 2, 0x55C9F531u);
+    draw_cover_art(d->media, d->title, px, py, pw, ph, 0);
     if (d->installed) {
         const char* lbl = "INSTALLED";
-        int pw = ui_text_w(F_SMALL, lbl) + 50;
-        int px = cx, py = cy + ch + 22;
-        ui_round_rect(px, py, pw, 38, 19, 0x1F46D6B0u);
-        ui_round_rect_outline(px, py, pw, 38, 19, 1, 0x6646D6B0u);
-        ui_circle((float)(px + 20), (float)(py + 19), 4.0f, C_GREEN);
-        ui_text(F_SMALL, px + 32, py + (38 - ui_text_h(F_SMALL)) / 2 - 1, lbl, C_GREEN);
+        int lw = ui_text_w(F_TINY, lbl) + 54;
+        int lx = px, ly = py + ph + 24;
+        ui_round_rect(lx, ly, lw, 36, 18, 0x264FE3B0u);
+        ui_round_rect_outline(lx, ly, lw, 36, 18, 1, 0x884FE3B0u);
+        ui_circle((float)(lx + 19), (float)(ly + 18), 4.0f, C_GREEN);
+        ui_text(F_TINY, lx + 32, ly + (36 - ui_text_h(F_TINY)) / 2 - 1, lbl, C_GREEN);
     }
 
     /* right column */
-    const int x = 560, w = 1260;
-    ui_round_rect(x - 18, 145, 4, 15, 2, C_RED);
-    ui_text(F_TINY, x, 142, "GAME DETAILS", C_TEXT3);
-    int ty = 164;
+    const int x = 790, w = 1046;
+    ui_text(F_TINY, x, 146, "PSPKG  ·  GAME DETAILS", C_RED);
+    int ty = 166;
     int th = ui_text_wrap(F_H1, x, ty, w, 2, d->title, C_TEXT);
-    int my = ty + th + 8;
+    int my = ty + th + 10;
 
-    /* meta chips: date · format · source */
+    /* meta chips */
     {
         char pd[32];
         pretty_date(d->date, pd, sizeof pd);
-        int px = x, py = my - 2;
-        if (pd[0]) px += draw_chip(px, py, pd, C_TEXT2) + 10;
-        px += draw_chip(px, py, d->formats[0] ? d->formats : "FPKG", C_TEXT2) + 10;
-        if (d->size[0]) px += draw_chip(px, py, d->size, C_TEXT2) + 10;
-        draw_chip(px, py, d->source[0] ? d->source : "pspkg.com", C_TEXT2);
+        int ccx = x;
+        ccx += draw_chip(ccx, my, d->id >= 10000000 ? "PS4" : "PS5", C_RED) + 10;
+        if (pd[0]) ccx += draw_chip(ccx, my, pd, C_TEXT2) + 10;
+        ccx += draw_chip(ccx, my, d->formats[0] ? d->formats : (d->id >= 10000000 ? "PKG" : "FPKG"), C_TEXT2) + 10;
+        if (d->size[0]) ccx += draw_chip(ccx, my, d->size, C_TEXT2) + 10;
+        draw_chip(ccx, my, d->source[0] ? d->source : "pspkg.com", C_TEXT2);
     }
 
-    int div_y = my + 40;
+    /* kept host sites (if known) */
+    int hy = my + 46;
+    ui_text(F_TINY, x, hy + 10, "HOSTED ON", C_TEXT3);
+    if (d->hosts[0]) {
+        int hw = draw_host_chips(d->hosts, x + 108, hy, 0, x + w - 10);
+        if (hw <= 0) ui_text(F_SMALL, x + 108, hy + 6, "detected when you press Download", C_MUTED);
+    } else {
+        ui_text(F_SMALL, x + 108, hy + 6, "detected when you press Download", C_MUTED);
+    }
+
+    int div_y = hy + 46;
     ui_rect(x, div_y, w, 1, C_LINE2);
-    int oy = div_y + 22;
-    ui_text(F_TINY, x, oy, "DOWNLOAD OPTIONS", C_TEXT3);
+    int oy = div_y + 16;
+    ui_text(F_TINY, x, oy, "DOWNLOAD OPTIONS", C_RED);
     {
         char obuf[64];
-        snprintf(obuf, sizeof obuf, "%d source%s", d->nopts, d->nopts == 1 ? "" : "s");
-        ui_text_right(F_SMALL, x + w, oy + 1, obuf, C_TEXT3);
+        snprintf(obuf, sizeof obuf, "%d edition%s", d->nopts, d->nopts == 1 ? "" : "s");
+        ui_text_right(F_TINY, x + w, oy, obuf, C_TEXT3);
     }
-    int list_y = oy + 34;
+    int list_y = oy + 28;
 
     if (d->nopts == 0) {
-        int ph = 86;
-        ui_round_rect(x, list_y, w, ph, 16, C_FIELD);
+        int p_h = 84;
+        ui_round_rect(x, list_y, w, p_h, 14, C_PANEL);
+        ui_round_rect_outline(x, list_y, w, p_h, 14, 1, C_LINE);
         int loading = (app.detail_pending == d->id || app.detail_need == d->id);
         const char* msg = loading ? "Loading the download links…"
                           : d->err[0] ? d->err
                                       : "No console-downloadable links on this game's page.";
         uint32_t mc = (d->err[0] && !loading) ? C_AMBER : C_TEXT2;
-        ui_text(F_SM, x + 28, list_y + (ph - ui_text_h(F_SM)) / 2 - 1, msg, mc);
+        ui_text(F_SM, x + 28, list_y + (p_h - ui_text_h(F_SM)) / 2 - 1, msg, mc);
         if (loading) {
-            /* spinner dots while waiting */
             double t = now_sec();
             for (int i = 0; i < 3; i++) {
                 int a = 70 + (int)(185.0 * (0.5 + 0.5 * sin(t * 6.0 - (double)i * 0.8)));
-                ui_circle((float)(x + w - 52 + i * 12), (float)(list_y + ph / 2), 3.2f,
-                          ((uint32_t)a << 24) | 0xFFFFFFu);
+                ui_circle((float)(x + w - 52 + i * 12), (float)(list_y + p_h / 2), 3.2f,
+                          ((uint32_t)a << 24) | 0xC9F531u);
             }
         }
     } else {
         const int max_show = 5;
-        const int row_h = 74, row_gap = 10;
+        const int row_h = 64, row_gap = 8;
         int first = 0;
         if (app.opt_sel >= max_show) first = app.opt_sel - max_show + 1;
         for (int r = 0; r < max_show && first + r < d->nopts; r++) {
             draw_option_row(x, list_y + r * (row_h + row_gap), w, row_h, &d->opts[first + r],
-                            first + r == app.opt_sel);
+                            first + r == app.opt_sel, first + r);
         }
     }
 
-    if (app.job_state[0]) draw_job_panel(x, 808, w, 174);
+    if (app.job_state[0]) {
+        draw_job_panel(x, 814, w, 170);
+    } else {
+        int rows = d->nopts > 0 ? (d->nopts < 5 ? d->nopts : 5) : 1;
+        int by = list_y + rows * 72 + 26;
+        if (by < 560) by = 560;
+        if (by < 920) {
+            ui_text(F_TINY, x, by, "ABOUT THIS GAME", C_TEXT3);
+            char info[320] = "";
+            size_t n = 0;
+            if (d->dev[0]) n += (size_t)snprintf(info + n, sizeof info - n, "%s", d->dev);
+            if (d->pub[0] && strcmp(d->pub, d->dev) != 0 && n + 4 < sizeof info)
+                n += (size_t)snprintf(info + n, sizeof info - n, "%s%s", n ? "  ·  " : "", d->pub);
+            if (d->genres[0] && n + 4 < sizeof info)
+                n += (size_t)snprintf(info + n, sizeof info - n, "%s%s", n ? "  ·  " : "", d->genres);
+            if (info[0]) ui_text_clip(F_SMALL, x, by + 24, w, info, C_TEXT3);
+            if (d->desc[0]) ui_text_wrap(F_SM, x, by + 56, w, 6, d->desc, C_TEXT2);
+        }
+    }
 
     if (app.dialog_active) return;
 
@@ -3546,18 +3638,18 @@ static void draw_detail(void) {
     int nh = 0;
     int active_job = job_active_now();
     if (active_job) {
-        if (!strcmp(app.job_state, "paused"))
-            hints[nh++] = (hint_t){BTN_CROSS, BTN_NONE, "Resume"};
-        hints[nh++] = (hint_t){BTN_CIRCLE, BTN_NONE, "Cancel job"};
+        if (!strcmp(app.job_state, "paused")) hints[nh++] = (hint_t){BTN_CROSS, BTN_NONE, "Resume"};
+        else if (!strcmp(app.job_state, "failed")) hints[nh++] = (hint_t){BTN_CROSS, BTN_NONE, "Retry"};
+        hints[nh++] = (hint_t){BTN_SQUARE, BTN_NONE, "Cancel job"};
+        hints[nh++] = (hint_t){BTN_CIRCLE, BTN_NONE, "Downloads"};
         hints[nh++] = (hint_t){BTN_OPTIONS, BTN_NONE, "Library"};
-        hints[nh++] = (hint_t){BTN_SQUARE, BTN_NONE, "Downloads"};
     } else {
         int loading_opts = (app.detail_pending == d->id || app.detail_need == d->id);
         const char* cross_lbl = (app.start_dl_queued || app.job_post_pending)
                                     ? "Starting…"
                                     : (d->nopts == 0 && !loading_opts ? "Retry" : "Download");
         hints[nh++] = (hint_t){BTN_CROSS, BTN_NONE, cross_lbl};
-        if (d->nopts > 0) hints[nh++] = (hint_t){BTN_DPAD, BTN_NONE, "Choose link"};
+        if (d->nopts > 0) hints[nh++] = (hint_t){BTN_DPAD, BTN_NONE, "Choose edition"};
         hints[nh++] = (hint_t){BTN_CIRCLE, BTN_NONE, "Back"};
         hints[nh++] = (hint_t){BTN_OPTIONS, BTN_NONE, "Library"};
         hints[nh++] = (hint_t){BTN_SQUARE, BTN_NONE, "Downloads"};
@@ -3627,7 +3719,7 @@ static int draw_lib_segment(int x, int y, int h, const char* label, int count, i
 
 /* Delete confirmation for the Library tab: Cross deletes, Circle keeps it. */
 static void draw_library_confirm(void) {
-    ui_rect(0, 0, 1920, 1080, 0xCC050506u);
+    ui_rect(0, 0, 1920, 1080, 0xD8060A08u);
     const int pw = 1000, ph = 430;
     const int px = (1920 - pw) / 2, py = 300;
     ui_round_rect_grad(px, py, pw, ph, 28, 0xFF1E1E23u, 0xFF0F0F12u);
@@ -3680,48 +3772,49 @@ static void draw_library_confirm(void) {
 static void draw_library(void) {
     draw_background();
     draw_topbar();
-    ui_round_rect(82, 144, 4, 30, 2, C_RED);
-    ui_text(F_H1, 100, 126, "Library", C_TEXT);
-    ui_text(F_SM, 102, 188, "pspkg  -  Files in /data/pspkgstore/downloads (installs run automatically after download)", C_TEXT3);
+    ui_text(F_TINY, CX, 38, "ON DISK", C_RED);
+    ui_text(F_HERO, CX, 52, "Library", C_TEXT);
+    ui_text(F_SM, CX + 2, 130, "Files in /data/pspkgstore/downloads  ·  installs run automatically after a download",
+            C_TEXT3);
     if (app.upd_apply_sent) {
         char up[220];
         snprintf(up, sizeof up, "Auto-update  ·  installing %s  ·  the app will restart",
                  app.upd_version[0] ? app.upd_version : "update");
-        ui_text(F_SM, 102, 214, up, C_GREEN);
+        ui_text(F_SM, CX + 2, 160, up, C_GREEN);
     } else if (!strcmp(app.upd_state, "ready") || !strcmp(app.upd_state, "downloading") ||
                !strcmp(app.upd_state, "extracting") || !strcmp(app.upd_state, "checking") ||
                !strcmp(app.upd_state, "available")) {
         char up[220];
         if (app.upd_version[0])
-            snprintf(up, sizeof up, "Auto-update  ·  %s  ·  %s",
-                     app.upd_msg[0] ? app.upd_msg : app.upd_state, app.upd_version);
+            snprintf(up, sizeof up, "Auto-update  ·  %s  ·  %s", app.upd_msg[0] ? app.upd_msg : app.upd_state,
+                     app.upd_version);
         else
             snprintf(up, sizeof up, "Auto-update  ·  %s", app.upd_msg[0] ? app.upd_msg : app.upd_state);
-        ui_text(F_SM, 102, 214, up, C_AMBER);
+        ui_text(F_SM, CX + 2, 160, up, C_AMBER);
     }
 
     if (app.free_known && app.free_bytes > 0) {
         char tmp[32], fb[64];
         fmt_bytes(app.free_bytes, tmp, sizeof tmp);
         snprintf(fb, sizeof fb, "%s free", tmp);
-        int w = ui_text_w(F_SM, fb) + 62;
-        int x = 1820 - w, y = 134;
-        ui_round_rect(x, y, w, 52, 26, C_FIELD);
-        ui_round_rect_outline(x, y, w, 52, 26, 1, 0x22FFFFFFu);
-        ui_circle((float)(x + 25), (float)(y + 26), 4.0f, C_GREEN);
-        ui_text(F_SM, x + 40, y + (52 - ui_text_h(F_SM)) / 2 - 1, fb, C_TEXT);
+        int w = ui_text_w(F_SM, fb) + 66;
+        int x = CR - w, y = 58;
+        ui_round_rect(x, y, w, 54, 14, C_PANEL);
+        ui_round_rect_outline(x, y, w, 54, 14, 1, C_LINE);
+        ui_circle((float)(x + 24), (float)(y + 27), 4.0f, C_RED);
+        ui_text(F_SM, x + 40, y + (54 - ui_text_h(F_SM)) / 2 - 1, fb, C_TEXT);
         if (app.total_bytes > 0) {
             double used = (app.total_bytes - app.free_bytes) / app.total_bytes;
             if (used < 0) used = 0;
             if (used > 1) used = 1;
             int bw = w - 16;
-            uint32_t ucol = used > 0.90 ? C_RED2 : used > 0.75 ? C_AMBER : C_GREEN;
-            ui_round_rect(x + 8, y + 62, bw, 8, 4, 0x24FFFFFFu);
+            uint32_t ucol = used > 0.90 ? 0xFFFF6E6Eu : used > 0.75 ? C_AMBER : C_RED;
+            ui_round_rect(x + 8, y + 66, bw, 8, 4, 0x24FFFFFFu);
             int fw = (int)((double)bw * used + 0.5);
-            if (fw > 0) ui_round_rect(x + 8, y + 62, fw, 8, 4, ucol);
+            if (fw > 0) ui_round_rect(x + 8, y + 66, fw, 8, 4, ucol);
             char ub[64];
             snprintf(ub, sizeof ub, "%.0f%% of storage used", used * 100.0);
-            ui_text_right(F_TINY, 1820, y + 76, ub, C_TEXT3);
+            ui_text_right(F_TINY, CR, y + 80, ub, C_TEXT3);
         }
     }
 
@@ -3730,14 +3823,13 @@ static void draw_library(void) {
     egl_entry_t* list = g_egl_roms;
     int n = g_egl_roms_n;
 
-    const int sy = 258, sh = 50;
-    int sx = 100;
+    const int sy = 208, sh = 46;
+    int sx = CX;
     draw_lib_segment(sx, sy, sh, "Files", g_egl_roms_n, 1);
 
-    /* right side of the tab row: latest delete note (5 s) or the section total */
     int trow = sy + (sh - ui_text_h(F_SM)) / 2 - 1;
     if (app.lib_note[0] && (unsigned int)(SDL_GetTicks() - app.lib_note_ms) < 5000u) {
-        ui_text_right_clip(F_SM, 1820, trow, 760, app.lib_note, app.lib_note_err ? C_RED2 : C_GREEN);
+        ui_text_right_clip(F_SM, CR, trow, 760, app.lib_note, app.lib_note_err ? C_AMBER : C_GREEN);
     } else {
         double total = 0;
         for (int i = 0; i < n; i++) total += (double)list[i].size;
@@ -3745,21 +3837,20 @@ static void draw_library(void) {
         fmt_bytes(total, tb, sizeof tb);
         char line[96];
         snprintf(line, sizeof line, "%d file%s  ·  %s", n, n == 1 ? "" : "s", tb);
-        ui_text_right(F_SM, 1820, trow, line, C_TEXT3);
+        ui_text_right(F_SM, CR, trow, line, C_TEXT3);
     }
 
-    /* list panel */
-    const int px = 100, py = 320, pw = 1720, ph = 648;
-    ui_round_rect_grad(px, py, pw, ph, 20, 0xFF1A1A1Eu, 0xFF101012u);
-    ui_round_rect_outline(px, py, pw, ph, 20, 1, C_LINE);
+    const int px = CX, py = 272, pw = CW, ph = 700;
+    ui_round_rect_grad(px, py, pw, ph, 18, 0xFF13201Au, 0xFF0C1510u);
+    ui_round_rect_outline(px, py, pw, ph, 18, 1, C_LINE);
 
     if (n == 0) {
-        const char* et = "No leftover files";
-        const char* es = "Installed games are removed from the downloads folder - they live in your PS5 Game Library.";
-        ui_circle((float)(px + pw / 2), (float)(py + ph / 2 - 60), 26.0f, 0x12FFFFFFu);
-        ui_ring((float)(px + pw / 2), (float)(py + ph / 2 - 60), 26.0f, 2.0f, 0x40FFFFFFu);
-        ui_text_center(F_TITLE, px + pw / 2, py + ph / 2 - 10, et, C_TEXT2);
-        ui_text_center(F_SM, px + pw / 2, py + ph / 2 + 34, es, C_TEXT3);
+        ui_circle((float)(px + pw / 2), (float)(py + ph / 2 - 60), 28.0f, 0x14C9F531u);
+        ui_ring((float)(px + pw / 2), (float)(py + ph / 2 - 60), 28.0f, 2.0f, 0x66C9F531u);
+        ui_text_center(F_TITLE, px + pw / 2, py + ph / 2 - 8, "No leftover files", C_TEXT);
+        ui_text_center(F_SM, px + pw / 2, py + ph / 2 + 36,
+                       "Installed games are removed from the downloads folder - they live in your PS5 Game Library.",
+                       C_TEXT3);
     } else {
         int sel = app.lib_sel[sec];
         if (sel < 0) sel = 0;
@@ -3774,37 +3865,36 @@ static void draw_library(void) {
         if (top < 0) top = 0;
         app.lib_top[sec] = top;
 
-        const int rx = 116, rw = 1648, rh = 72, gap = 8;
-        const int y0 = py + 8;
+        const int rx = px + 14, rw = pw - 28, rh = 70, gap = 8;
+        const int y0 = py + 12;
         for (int r = 0; r < LIB_VIS_ROWS; r++) {
             int i = top + r;
             if (i >= n) break;
             egl_entry_t* e = &list[i];
             int is_sel = (i == sel);
             int y = y0 + r * (rh + gap);
-            if (is_sel) draw_focus_glow(rx, y, rw, rh, 16);
-            ui_round_rect_grad(rx, y, rw, rh, 16, is_sel ? 0xFF23232Au : 0xFF1B1B20u, 0xFF111113u);
-            ui_round_rect_outline(rx, y, rw, rh, 16, is_sel ? 2 : 1, is_sel ? 0xFFFFFFFFu : C_LINE);
-            ui_round_rect(rx + 16, y + 16, 4, rh - 32, 2, sec ? C_AMBER : C_RED);
+            if (is_sel) ui_round_rect_outline(rx - 4, y - 4, rw + 8, rh + 8, 16, 4, 0x22C9F531u);
+            ui_round_rect_grad(rx, y, rw, rh, 14, is_sel ? 0xFF1D2D20u : 0xFF14211Au, is_sel ? 0xFF101C14u : 0xFF0E1813u);
+            ui_round_rect_outline(rx, y, rw, rh, 14, is_sel ? 2 : 1, is_sel ? C_RED : 0x1AFFFFFFu);
+            ui_round_rect(rx + 14, y + 14, 4, rh - 28, 2, is_sel ? C_RED : C_MUTED);
 
             char sz[32];
             fmt_bytes((double)e->size, sz, sizeof sz);
             int sw = ui_text_w(F_MED, sz);
-            ui_text_right(F_MED, rx + rw - 26, y + (rh - ui_text_h(F_MED)) / 2 - 1, sz, is_sel ? C_TEXT : C_TEXT2);
-            int name_w = rw - 40 - 26 - sw - 30;
+            ui_text_right(F_MED, rx + rw - 24, y + (rh - ui_text_h(F_MED)) / 2 - 1, sz, is_sel ? C_RED2 : C_TEXT2);
+            int name_w = rw - 40 - 24 - sw - 30;
             if (name_w < 120) name_w = 120;
-            ui_text_clip(F_BODY, rx + 34, y + (rh - ui_text_h(F_BODY)) / 2 - 1, name_w, e->name, C_TEXT);
+            ui_text_clip(F_BODY, rx + 32, y + (rh - ui_text_h(F_BODY)) / 2 - 1, name_w, e->name, C_TEXT);
         }
 
-        /* scroll rail: position in the section + how many rows are on screen */
         if (n > LIB_VIS_ROWS) {
-            const int tx = 1790, tw = 4, ty0 = py + 16, th = ph - 32;
-            ui_round_rect(tx, ty0, tw, th, tw / 2, 0x1CFFFFFFu);
+            const int tx = CR - 4, tw = 4, ty0 = py + 16, th = ph - 32;
+            ui_round_rect(tx, ty0, tw, th, 2, 0x1CFFFFFFu);
             int thumb_h = (int)((double)th * (double)LIB_VIS_ROWS / (double)n);
             if (thumb_h < 40) thumb_h = 40;
             if (thumb_h > th) thumb_h = th;
             int my = ty0 + (int)((double)(th - thumb_h) * (double)top / (double)max_top);
-            ui_round_rect(tx - 2, my, tw + 4, thumb_h, (tw + 4) / 2, 0xE6FFFFFFu);
+            ui_round_rect(tx - 2, my, tw + 4, thumb_h, 3, C_RED);
         }
     }
 
@@ -3827,7 +3917,7 @@ static void draw_library(void) {
 /* ------------------------------------------------------------------ update prompt */
 
 static void draw_update_prompt(void) {
-    ui_rect(0, 0, 1920, 1080, 0xCC050506u);
+    ui_rect(0, 0, 1920, 1080, 0xD8060A08u);
     const int px = 300, py = 118, pw = 1320, ph = 840;
     ui_round_rect_grad(px, py, pw, ph, 28, 0xFF1E1E23u, 0xFF0F0F12u);
     ui_round_rect_outline(px, py, pw, ph, 28, 1, 0x38FFFFFFu);
@@ -4026,14 +4116,15 @@ static const char* dl_state_label(const char* st) {
 static void draw_downloads(void) {
     draw_background();
     draw_topbar();
-    ui_round_rect(82, 144, 4, 30, 2, C_RED);
-    ui_text(F_H1, 100, 126, "Downloads", C_TEXT);
-    char sub[200];
+    ui_text(F_TINY, CX, 38, "TRANSFERS", C_RED);
+    ui_text(F_HERO, CX, 52, "Downloads", C_TEXT);
+    char sub[220];
     if (app.ndl_active > 0)
-        snprintf(sub, sizeof sub, "%d active  ·  %d in this session  -  downloads are resolved and installed straight on the console", app.ndl_active, app.ndl);
+        snprintf(sub, sizeof sub, "%d active  ·  %d in this session  ·  resolved and installed straight on the console",
+                 app.ndl_active, app.ndl);
     else
-        snprintf(sub, sizeof sub, "%d in this session  -  downloads are resolved and installed straight on the console", app.ndl);
-    ui_text(F_SM, 102, 188, sub, C_TEXT3);
+        snprintf(sub, sizeof sub, "%d in this session  ·  resolved and installed straight on the console", app.ndl);
+    ui_text_clip(F_SM, CX + 2, 130, CW - 520, sub, C_TEXT3);
     if (app.ndl > 0) {
         int nact = 0, npause = 0, ndone = 0, nfail = 0;
         for (int i = 0; i < app.ndl; i++) {
@@ -4046,17 +4137,19 @@ static void draw_downloads(void) {
         }
         char sm[160];
         snprintf(sm, sizeof sm, "%d active  ·  %d paused  ·  %d done  ·  %d failed", nact, npause, ndone, nfail);
-        ui_text_right(F_SM, 1820, 136, sm, C_TEXT3);
+        ui_text_right(F_SM, CR, 100, sm, C_TEXT3);
     }
 
     if (app.ndl == 0) {
-        const int x = 100, y = 260, w = 1720, h = 660;
-        ui_round_rect_grad(x, y, w, h, 24, 0xFF1A1A1Eu, 0xFF101012u);
-        ui_round_rect_outline(x, y, w, h, 24, 1, C_LINE);
-        ui_text_center(F_TITLE, 960, 540, "No downloads yet", C_TEXT2);
-        ui_text_center(F_SM, 960, 590, "Open a game in the Store, pick a download link and press Cross.", C_TEXT3);
+        const int x = CX, y = 252, w = CW, h = 660;
+        ui_round_rect_grad(x, y, w, h, 20, 0xFF13201Au, 0xFF0C1510u);
+        ui_round_rect_outline(x, y, w, h, 20, 1, C_LINE);
+        ui_circle((float)(x + w / 2), (float)(y + h / 2 - 70), 28.0f, 0x14C9F531u);
+        ui_ring((float)(x + w / 2), (float)(y + h / 2 - 70), 28.0f, 2.0f, 0x66C9F531u);
+        ui_text_center(F_TITLE, x + w / 2, y + h / 2 - 16, "No downloads yet", C_TEXT);
+        ui_text_center(F_SM, x + w / 2, y + h / 2 + 30, "Open a game in the Store, pick an edition and press Cross.", C_TEXT3);
     } else {
-        const int x = 100, w = 1720, row_h = 96, gap = 10, y0 = 252;
+        const int x = CX, w = CW, row_h = 96, gap = 10, y0 = 198;
         const int max_rows = 7;
         int sel = 0;
         for (int i = 0; i < app.ndl; i++) {
@@ -4075,19 +4168,20 @@ static void draw_downloads(void) {
             int is_sel = (i == sel);
             int y = y0 + r * (row_h + gap);
             uint32_t accent = dl_state_color(d->state);
-            if (is_sel) draw_focus_glow(x, y, w, row_h, 18);
-            ui_round_rect_grad(x, y, w, row_h, 18, is_sel ? 0xFF23232Au : 0xFF1B1B20u, 0xFF111113u);
-            ui_round_rect_outline(x, y, w, row_h, 18, is_sel ? 2 : 1, is_sel ? 0xFFFFFFFFu : C_LINE);
-            ui_round_rect(x + 18, y + 18, 5, row_h - 36, 3, accent);
+            if (is_sel) ui_round_rect_outline(x - 4, y - 4, w + 8, row_h + 8, 17, 4, 0x22C9F531u);
+            ui_round_rect_grad(x, y, w, row_h, 15, is_sel ? 0xFF1D2D20u : 0xFF14211Au,
+                               is_sel ? 0xFF101C14u : 0xFF0E1813u);
+            ui_round_rect_outline(x, y, w, row_h, 15, is_sel ? 2 : 1, is_sel ? C_RED : 0x1AFFFFFFu);
+            ui_round_rect(x + 16, y + 16, 5, row_h - 32, 2, accent);
 
             const char* klabel = "GAME";
             uint32_t kcol = C_RED;
             if (!strcmp(d->kind, "update")) { klabel = "UPDATE"; kcol = C_AMBER; }
-            else if (!strcmp(d->kind, "dlc")) { klabel = "DLC"; kcol = C_PURPLE; }
-            int tx = x + 40, ty = y + 16;
+            else if (!strcmp(d->kind, "dlc")) { klabel = "DLC"; kcol = C_GREEN; }
+            int tx = x + 38, ty = y + 14;
             int kw = ui_text_w(F_TINY, klabel) + 20;
-            ui_round_rect(tx, ty + 4, kw, 26, 8, (kcol & 0x00FFFFFFu) | 0x2B000000u);
-            ui_round_rect_outline(tx, ty + 4, kw, 26, 8, 1, (kcol & 0x00FFFFFFu) | 0x99000000u);
+            ui_round_rect(tx, ty + 4, kw, 26, 8, (kcol & 0x00FFFFFFu) | 0x26000000u);
+            ui_round_rect_outline(tx, ty + 4, kw, 26, 8, 1, (kcol & 0x00FFFFFFu) | 0x80000000u);
             ui_text(F_TINY, tx + (kw - ui_text_w(F_TINY, klabel)) / 2, ty + 4 + (26 - ui_text_h(F_TINY)) / 2 - 1, klabel, kcol);
 
             char title[200];
@@ -4106,16 +4200,16 @@ static void draw_downloads(void) {
             else if (!strcmp(d->state, "done")) snprintf(right, sizeof right, "Installed");
             else snprintf(right, sizeof right, "%s", dl_state_label(d->state));
             int rw = ui_text_w(F_MED, right);
-            ui_text_right(F_MED, x + w - 32, ty + 2, right, accent);
+            ui_text_right(F_MED, x + w - 30, ty + 2, right, accent);
 
-            int avail = (x + w - 32 - rw - 30) - (tx + kw + 16);
+            int avail = (x + w - 30 - rw - 26) - (tx + kw + 14);
             if (avail < 60) avail = 60;
-            ui_text_clip(F_TITLE, tx + kw + 16, ty, avail, title, C_TEXT);
+            ui_text_clip(F_TITLE, tx + kw + 14, ty, avail, title, C_TEXT);
 
-            int bx = x + 40, bw = w - 80, by = y + 60;
+            int bx = x + 38, bw = w - 74, by = y + 60;
             if (!strcmp(d->state, "downloading") || !strcmp(d->state, "extracting") ||
                 (!strcmp(d->state, "installing") && d->total > 0)) {
-                uint32_t pc = !strcmp(d->state, "extracting") ? C_AMBER : (!strcmp(d->state, "installing") ? C_GREEN : C_WHITE);
+                uint32_t pc = !strcmp(d->state, "extracting") ? C_AMBER : (!strcmp(d->state, "installing") ? C_GREEN : C_RED);
                 draw_progress_pill(bx, by, bw, 8, frac, pc);
             } else if (!strcmp(d->state, "installing")) {
                 draw_progress_indeterminate(bx, by, bw, 8, C_GREEN);
@@ -4131,7 +4225,7 @@ static void draw_downloads(void) {
                     double t = fmod(now_sec() * 0.35 + (double)i * 0.13, 1.0);
                     int sw = 160;
                     int sx = bx + (int)((double)(bw - sw) * t);
-                    ui_round_rect(sx, by, sw, 8, 4, 0x55FFFFFFu);
+                    ui_round_rect(sx, by, sw, 8, 4, 0x66C9F531u);
                 }
             }
 
@@ -4140,6 +4234,7 @@ static void draw_downloads(void) {
             const char* dfmt = d->fmt[0] ? d->fmt : "FPKG";
             char szb[32] = "";
             if (d->total > 0) fmt_bytes(d->total, szb, sizeof szb);
+            const char* via = (d->host[0] && strcmp(d->host, "pspkg.com")) ? d->host : "";
             if (!strcmp(d->state, "downloading")) {
                 char a[32], b[32], eta[32] = "";
                 fmt_bytes(d->got, a, sizeof a);
@@ -4148,15 +4243,12 @@ static void draw_downloads(void) {
                 if (d->total > 0 && d->speed > 0) {
                     char sp[32];
                     fmt_bytes(d->speed, sp, sizeof sp);
-                    snprintf(line, sizeof line,
-                             "%s  ·  %s  ·  %s / %s  ·  %s/s%s%s%s%s", dfmt,
-                             d->saved[0] ? d->saved : "Downloading", a, b, sp,
-                             eta[0] ? "  ·  " : "", eta,
-                             d->host[0] ? "  ·  " : "", d->host);
+                    snprintf(line, sizeof line, "%s  ·  %s  ·  %s / %s  ·  %s/s%s%s%s%s", dfmt,
+                             d->saved[0] ? d->saved : "Downloading", a, b, sp, eta[0] ? "  ·  " : "", eta,
+                             via[0] ? "  ·  via " : "", via);
                 } else {
                     snprintf(line, sizeof line, "%s  ·  %s  ·  %s / %s%s%s", dfmt,
-                             d->saved[0] ? d->saved : "Downloading", a, b,
-                             d->host[0] ? "  ·  " : "", d->host);
+                             d->saved[0] ? d->saved : "Downloading", a, b, via[0] ? "  ·  via " : "", via);
                 }
             } else if (!strcmp(d->state, "extracting")) {
                 char a[32], b[32], eta[32] = "";
@@ -4164,8 +4256,7 @@ static void draw_downloads(void) {
                 fmt_bytes(d->total, b, sizeof b);
                 fmt_eta(d->total - d->got, d->speed, eta, sizeof eta);
                 snprintf(line, sizeof line, "%s  ·  Unpacking %s  ·  %s / %s%s%s", dfmt,
-                         d->saved[0] ? d->saved : "archive", a, b,
-                         eta[0] ? "  ·  " : "", eta);
+                         d->saved[0] ? d->saved : "archive", a, b, eta[0] ? "  ·  " : "", eta);
             } else if (!strcmp(d->state, "installing")) {
                 if (d->total > 0) {
                     char a[32], b[32];
@@ -4180,8 +4271,8 @@ static void draw_downloads(void) {
                 char a[32], b[32];
                 fmt_bytes(d->got, a, sizeof a);
                 fmt_bytes(d->total, b, sizeof b);
-                snprintf(line, sizeof line, "%s  ·  Paused  ·  %s / %s%s%s  ·  Cross to resume  ·  Triangle to cancel",
-                         dfmt, a, b, d->host[0] ? "  ·  " : "", d->host);
+                snprintf(line, sizeof line, "%s  ·  Paused  ·  %s / %s%s%s  ·  Cross to resume  ·  Square to cancel", dfmt, a, b,
+                         via[0] ? "  ·  via " : "", via);
             } else if (!strcmp(d->state, "done")) {
                 snprintf(line, sizeof line, "%s%s%s  ·  %s  ·  installed on the PS5 - look in your Game Library", dfmt,
                          szb[0] ? "  ·  " : "", szb, d->saved[0] ? d->saved : "Saved");
@@ -4191,10 +4282,10 @@ static void draw_downloads(void) {
             } else if (!strcmp(d->state, "cancelled")) {
                 snprintf(line, sizeof line, "%s%s%s  ·  Cancelled", dfmt, szb[0] ? "  ·  " : "", szb);
             } else {
-                snprintf(line, sizeof line, "%s%s%s  ·  %s", dfmt, szb[0] ? "  ·  " : "", szb,
-                         d->message[0] ? d->message : dl_state_label(d->state));
+                snprintf(line, sizeof line, "%s%s%s  ·  %s%s%s", dfmt, szb[0] ? "  ·  " : "", szb,
+                         d->message[0] ? d->message : dl_state_label(d->state), via[0] ? "  ·  via " : "", via);
             }
-            uint32_t lcol = !strcmp(d->state, "failed") ? C_RED2 : C_TEXT3;
+            uint32_t lcol = !strcmp(d->state, "failed") ? 0xFFFF9A9Au : C_TEXT3;
             if (line[0]) ui_text_clip(F_SMALL, bx, y + 72, bw, line, lcol);
         }
         if (app.ndl > n || first > 0) {
@@ -4414,12 +4505,20 @@ static void handle_downloads_input(void) {
 
 static void handle_detail_input(void) {
     if (app.dialog_active) return; /* the browser overlay owns the controller */
-    if (g_hits[PB_X]) { app.screen = SCR_DOWNLOADS; app.dl_last_poll = 0; return; }
+    /* Swapped on request: Square cancels an active job, Circle opens Downloads
+       while a job is running (and stays Back when nothing is downloading). */
+    if (g_hits[PB_X]) {
+        if (job_active_now()) request_cancel_job();
+        else {
+            app.screen = SCR_DOWNLOADS;
+            app.dl_last_poll = 0;
+        }
+        return;
+    }
     if (g_hits[PB_B]) {
-        /* Circle always cancels an active job, even if a background request is
-           currently in flight (the control call is queued until the slot frees). */
         if (job_active_now()) {
-            request_cancel_job();
+            app.screen = SCR_DOWNLOADS;
+            app.dl_last_poll = 0;
             return;
         }
         app.start_dl_queued = 0;
@@ -4752,7 +4851,7 @@ int main(void) {
     g_brand_tex = ui_img_load(brand_pspkg_png, brand_pspkg_png_len, &g_brand_w, &g_brand_h);
     logmsg("brand mark: %s (%dx%d)", g_brand_tex ? "loaded" : "missing", g_brand_w, g_brand_h);
     if (audio_init() != 0) logmsg("audio: disabled (%s)", SDL_GetError());
-    else logmsg("audio: chill soundtrack playing");
+    else logmsg("audio: doomerwave soundtrack playing");
     pad_open();
     logmsg("entering main loop");
 

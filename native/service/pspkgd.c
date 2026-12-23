@@ -55,7 +55,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 
-#define SVC_VERSION "0.4.1"
+#define SVC_VERSION "0.5.0"
 #define PSPKG_BASE "https://pspkg.com"
 #define INSTALLER_ELF_APP "/app0/installer.elf"
 #define INSTALLER_ELF_1 "/data/homebrew/PPSA99423/installer.elf"
@@ -378,6 +378,7 @@ typedef struct {
     char fmt[16];
     char tid[12];
     char size[20];
+    char hosts[48]; /* supported host labels known for this game: akirabox,datanodes,vikingfile */
     char dev[80], pub[80], genres[120];
     double rating;
     int downloads;
@@ -433,6 +434,7 @@ static void load_catalog(void) {
         if ((x = cJSON_GetObjectItem(o, "f")) && cJSON_IsString(x)) snprintf(g->fmt, sizeof g->fmt, "%s", x->valuestring);
         if ((x = cJSON_GetObjectItem(o, "tid")) && cJSON_IsString(x)) snprintf(g->tid, sizeof g->tid, "%s", x->valuestring);
         if ((x = cJSON_GetObjectItem(o, "sz")) && cJSON_IsString(x)) snprintf(g->size, sizeof g->size, "%s", x->valuestring);
+        if ((x = cJSON_GetObjectItem(o, "h")) && cJSON_IsString(x)) snprintf(g->hosts, sizeof g->hosts, "%s", x->valuestring);
         if ((x = cJSON_GetObjectItem(o, "dev")) && cJSON_IsString(x)) snprintf(g->dev, sizeof g->dev, "%s", x->valuestring);
         if ((x = cJSON_GetObjectItem(o, "pub")) && cJSON_IsString(x)) snprintf(g->pub, sizeof g->pub, "%s", x->valuestring);
         if ((x = cJSON_GetObjectItem(o, "g")) && cJSON_IsString(x)) snprintf(g->genres, sizeof g->genres, "%s", x->valuestring);
@@ -1020,6 +1022,13 @@ static int resolve_download_php(const char* url, volatile int* cancel, char* vau
         if (rc != CURLE_OK || st != 200 || !strstr(eff, "download.php")) {
             slog("download.php: not served properly (rc=%d %s st=%ld eff=%.120s)", (int)rc, ebuf, st, eff);
             free(m.data);
+            if (rc == CURLE_OK && st == 200 && !strstr(eff, "download.php")) {
+                /* pspkg bounced the link back to the download page: the
+                   verification that produced this link went stale. The job
+                   re-opens the page and captures fresh links. */
+                snprintf(err, errcap, "pspkg sent the link back to the download page (verification went stale)");
+                return -2;
+            }
             snprintf(err, errcap, "pspkg did not serve download.php (HTTP %ld)%s", st,
                      (st == 403 || st == 503) ? " - the browser session was not accepted" : "");
             return -1;
@@ -2064,57 +2073,125 @@ static int job_install_file(job_t* j, const char* saved, char* err, size_t errca
     return rc;
 }
 
-/* Pick the best captured download.php link. Preference: the wanted edition
-   (if known), the "Game" group over DLC / Pro Fix / original files, and the
-   FileK (FileKeeper) host label over the others. */
-static int pick_link(const pkg_link_t* links, int n, const char* want_edition, pkg_link_t* out) {
-    /* The page lists an edition's groups in order (Game first, then DLC /
-       Pro Fix / original files) and the link ids are allocated in that same
-       order - so the SMALLEST link_id of the wanted edition is the first host
-       button of the Game group. (The label text in browser memory runs all
-       buttons together, so the ids are the reliable signal.) The mirror list
-       on link-vault is independent of which host button was picked. */
-    int best = -1;
-    int want_ed = (want_edition && *want_edition) ? atoi(want_edition) : 0;
-    if (want_ed) {
-        for (int i = 0; i < n; i++) {
-            const pkg_link_t* l = &links[i];
-            if (l->edition_id != want_ed) continue;
-            if (best < 0 || l->link_id < links[best].link_id) best = i;
-        }
-    }
-    if (best < 0) {
-        for (int i = 0; i < n; i++) {
-            const pkg_link_t* l = &links[i];
-            if (best < 0 || l->link_id < links[best].link_id) best = i;
-        }
-    }
-    if (best < 0) return 0;
-    if (out) *out = links[best];
-    return 1;
+/* ------------------------------------------------------------------ host policy
+   This store only keeps AkiraBox, DataNodes and Vikingfile. 1fichier, Mocha,
+   FileKeeper, Gofile, Buzzheavier, Yandex and every other host are removed:
+   their download.php links are skipped before a download is attempted and
+   they never appear in the mirror list. */
+
+static int host_is_akirabox(const char* url) { return contains_ci(url, "akirabox."); }
+static int host_is_datanodes(const char* url) { return contains_ci(url, "datanodes."); }
+static int host_is_vikingfile(const char* url) {
+    return contains_ci(url, "vikingfile.") || contains_ci(url, "vik1ngf1le.");
 }
 
 static const char* mirror_host_label(const char* url) {
-    if (contains_ci(url, "filekeeper.net")) return "filekeeper";
-    if (contains_ci(url, "vikingfile.") || contains_ci(url, "vik1ngf1le.")) return "vikingfile";
-    if (contains_ci(url, "datanodes.to")) return "datanodes";
-    if (contains_ci(url, "akirabox.")) return "akirabox";
-    if (contains_ci(url, "gofile.io")) return "gofile";
-    if (contains_ci(url, "buzzheavier.") || contains_ci(url, "ffdl.cybar.") || contains_ci(url, "fuckingfast."))
-        return "buzzheavier";
+    if (host_is_akirabox(url)) return "akirabox";
+    if (host_is_datanodes(url)) return "datanodes";
+    if (host_is_vikingfile(url)) return "vikingfile";
     return "";
 }
 
-/* Preference order for mirrors seen on the link-vault page. */
+static const char* host_pretty(const char* label) {
+    if (!strcmp(label, "akirabox")) return "AkiraBox";
+    if (!strcmp(label, "datanodes")) return "DataNodes";
+    if (!strcmp(label, "vikingfile")) return "Vikingfile";
+    return (label && label[0]) ? label : "host";
+}
+
+/* Preference order when a page offers several of the kept hosts.
+   AkiraBox first (it has been the most reliable), DataNodes second,
+   Vikingfile last (its OVH S3 edge rate-limits shared IPs with 503). */
 static int mirror_rank(const char* url) {
-    if (contains_ci(url, "filekeeper.net")) return 60;
-    if (contains_ci(url, "vikingfile.") || contains_ci(url, "vik1ngf1le.")) return 50;
-    if (contains_ci(url, "datanodes.to")) return 40;
-    if (contains_ci(url, "akirabox.")) return 30;
-    if (contains_ci(url, "gofile.io")) return 20;
-    if (contains_ci(url, "buzzheavier.") || contains_ci(url, "ffdl.cybar.") || contains_ci(url, "fuckingfast."))
-        return 10;
+    if (host_is_akirabox(url)) return 30;
+    if (host_is_datanodes(url)) return 20;
+    if (host_is_vikingfile(url)) return 10;
     return 0;
+}
+
+static int is_vault_url(const char* url) { return contains_ci(url, "link-vault."); }
+
+static void hosts_add_token(char* csv, size_t cap, const char* tok) {
+    if (!tok || !*tok || !cap) return;
+    if (strstr(csv, tok)) return;
+    size_t n = strlen(csv);
+    if (n && n + 1 < cap) csv[n++] = ',';
+    size_t tl = strlen(tok);
+    if (n + tl + 1 > cap) tl = cap - n - 1;
+    if ((int)tl <= 0) return;
+    memcpy(csv + n, tok, tl);
+    csv[n + tl] = 0;
+}
+
+static void hosts_add_list(char* csv, size_t cap, const char* list) {
+    if (!list || !*list) return;
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, "%s", list);
+    for (char* sv = NULL, *tk = strtok_r(tmp, ",", &sv); tk; tk = strtok_r(NULL, ",", &sv))
+        hosts_add_token(csv, cap, tk);
+}
+
+static int save_catalog_file(void);
+
+/* Merge newly discovered host labels into the game's catalogue entry and
+   persist it once (the app reads them back from /api/game + /api/catalog). */
+static void catalog_note_hosts(int uid, const char* csv) {
+    if (!csv || !*csv) return;
+    if (uid <= 0 || uid == 900000) return;
+    int changed = 0;
+    pthread_mutex_lock(&g_cat_lock);
+    game_t* g = find_uid(uid);
+    if (g) {
+        char merged[48];
+        snprintf(merged, sizeof merged, "%s", g->hosts);
+        hosts_add_list(merged, sizeof merged, csv);
+        if (strcmp(merged, g->hosts) != 0) {
+            snprintf(g->hosts, sizeof g->hosts, "%s", merged);
+            changed = 1;
+            slog("catalog: game %d hosts -> %s", uid, g->hosts);
+        }
+    }
+    if (changed) save_catalog_file();
+    pthread_mutex_unlock(&g_cat_lock);
+}
+
+/* pspkg download-page button labels: "Viki" (Vikingfile), "Akira"/"AKR"
+   (AkiraBox), "Data" (DataNodes), "MultiHost" (link-vault list), and the
+   hosts that are not kept: "OneFile"/"Download" (1fichier), "Mocha", "FileK",
+   "Filk", "Sharer", "Rootz", "LetsU", "DataV", "Yandex". */
+static int label_first_token(const char* s, char* out, size_t cap) {
+    out[0] = 0;
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t' || *s == '"' || *s == '\'') s++;
+    size_t n = 0;
+    while (*s && *s != ' ' && *s != '\t' && *s != '"' && *s != '\'' && *s != ',' && *s != '}' && n + 1 < cap)
+        out[n++] = *s++;
+    out[n] = 0;
+    return n > 0;
+}
+
+enum { LK_BAD = 0, LK_VIKI = 25, LK_UNKNOWN = 40, LK_MULTI = 42, LK_DATA = 46, LK_AKIRA = 50 };
+
+static int link_label_rank(const char* host) {
+    char tok[48];
+    if (!label_first_token(host, tok, sizeof tok)) return LK_UNKNOWN;
+    if (!strcasecmp(tok, "akira") || !strcasecmp(tok, "akr")) return LK_AKIRA;
+    if (!strcasecmp(tok, "data")) return LK_DATA;
+    if (!strcasecmp(tok, "viki")) return LK_VIKI;
+    if (!strcasecmp(tok, "multihost")) return LK_MULTI;
+    if (!strcasecmp(tok, "onefile") || !strcasecmp(tok, "mocha") || !strcasecmp(tok, "filek") ||
+        !strcasecmp(tok, "filk") || !strcasecmp(tok, "sharer") || !strcasecmp(tok, "rootz") ||
+        !strcasecmp(tok, "letsu") || !strcasecmp(tok, "datav") || !strcasecmp(tok, "yandex"))
+        return LK_BAD;
+    return LK_UNKNOWN;
+}
+
+static void link_label_hosts(const char* host, char* csv, size_t cap) {
+    char tok[48];
+    if (!label_first_token(host, tok, sizeof tok)) return;
+    if (!strcasecmp(tok, "akira") || !strcasecmp(tok, "akr")) hosts_add_token(csv, cap, "akirabox");
+    else if (!strcasecmp(tok, "data")) hosts_add_token(csv, cap, "datanodes");
+    else if (!strcasecmp(tok, "viki")) hosts_add_token(csv, cap, "vikingfile");
 }
 
 /* ------------------------------------------------------------------ job pipeline */
@@ -2123,6 +2200,83 @@ static void job_expect(const job_t* j, char* out, size_t cap) {
     /* expected filename hint comes from the job only when it looks like a file */
     snprintf(out, cap, "%s", j->expected_filename);
 }
+
+typedef struct {
+    int ed;
+    int link_id;
+    int rank;
+} cand_t;
+
+/* Order the captured download.php links of the wanted edition: kept hosts
+   first (AkiraBox > DataNodes > unknown/MultiHost > Vikingfile), smallest
+   link_id (Game group first) inside the same rank. Links whose button text
+   names a host we do not keep (1fichier / OneFile, Mocha, FileK, ...) are
+   dropped. Returns how many candidates were kept. */
+static int build_candidates(const pkg_link_t* links, int nlinks, int want_ed, cand_t* out, int max) {
+    int n = 0;
+    for (int i = 0; i < nlinks && n < max; i++) {
+        if (want_ed && links[i].edition_id != want_ed) continue;
+        int r = link_label_rank(links[i].host);
+        if (r == LK_BAD) continue;
+        out[n].ed = i;
+        out[n].link_id = links[i].link_id;
+        out[n].rank = r;
+        n++;
+    }
+    if (n == 0 && !want_ed) {
+        for (int i = 0; i < nlinks && n < max; i++) {
+            int r = link_label_rank(links[i].host);
+            if (r == LK_BAD) continue;
+            out[n].ed = i;
+            out[n].link_id = links[i].link_id;
+            out[n].rank = r;
+            n++;
+        }
+    }
+    for (int a = 0; a < n; a++) {
+        for (int b = a + 1; b < n; b++) {
+            int better = (out[b].rank > out[a].rank) ||
+                         (out[b].rank == out[a].rank && out[b].link_id < out[a].link_id);
+            if (better) { cand_t t = out[a]; out[a] = out[b]; out[b] = t; }
+        }
+    }
+    return n;
+}
+
+static int mirror_tried(char (*tried)[1024], int ntried, const char* url) {
+    for (int i = 0; i < ntried; i++)
+        if (!strcmp(tried[i], url)) return 1;
+    return 0;
+}
+
+/* Wait for the app to close the previous dialog page before opening the next. */
+static void job_dialog_gap(job_t* j, const char* msg) {
+    job_phase(j, msg);
+    usleep(900000);
+}
+
+/* All big per-job buffers live on the heap: worker threads on the console have
+   a tiny default stack (a few KB of locals here killed the thread). */
+typedef struct {
+    pkg_link_t links[PKG_MAX_LINKS];
+    char mirrors[24][1024];
+    char targets[24][1024];
+    char tried[24][1024];
+    cand_t cand[PKG_MAX_LINKS];
+    char vault[2048];
+    char mirror[1024];
+    char rerr[300];
+    char last_err[300];
+    char phost[160];
+    char exp[260];
+    char fname[260];
+    char saved[260];
+    char saved_name[260];
+    char err[300];
+    char ierr[300];
+    char hcsv[64];
+    capture_req_t req;
+} job_scratch_t;
 
 static void* job_thread_main(void* arg) {
     job_t* j = (job_t*)arg;
@@ -2138,25 +2292,30 @@ static void* job_thread_main(void* arg) {
         return NULL;
     }
 
-    /* ---- 1. download page: reveal the download.php links via the browser ---- */
-    /* heap-allocate the big per-job buffers: worker threads on the console have
-       a small default stack (a ~50 KB frame crashed the job thread on entry) */
-    pkg_link_t* links = calloc(PKG_MAX_LINKS, sizeof(pkg_link_t));
-    char (*mirrors)[1024] = malloc(24 * 1024);
-    if (!links || !mirrors) {
-        free(links);
-        free(mirrors);
+    job_scratch_t* sc = calloc(1, sizeof *sc);
+    if (!sc) {
         job_fail(j, "out of memory");
         pthread_mutex_unlock(&g_pipeline_lock);
         return NULL;
     }
+    pkg_link_t* links = sc->links;
+
+    /* ---- 1. pspkg download page: capture the download.php links ---- */
     job_browser_stage(j, j->option_url, "Opening the pspkg page - waiting for verification...");
     int nlinks = 0;
     int crc = capture_pspkg_links(j->option_url, &j->cancel, 100, links, PKG_MAX_LINKS, &nlinks);
-    if (j->cancel) { free(links); free(mirrors); job_fail(j, "cancelled"); pthread_mutex_unlock(&g_pipeline_lock); return NULL; }
+    if ((crc != 0 || nlinks == 0) && !j->cancel) {
+        /* Turnstile is flaky: give the page one fresh try before failing the job */
+        slog("job %d: no download links captured - retrying the pspkg page once", job_id);
+        job_dialog_gap(j, "Retrying the pspkg verification...");
+        job_browser_stage(j, j->option_url, "Opening the pspkg page - waiting for verification...");
+        for (int w = 0; w < 60 && !j->cancel && !j->dialog_opened; w++) usleep(100000);
+        usleep(800000);
+        crc = capture_pspkg_links(j->option_url, &j->cancel, 100, links, PKG_MAX_LINKS, &nlinks);
+    }
+    if (j->cancel) { free(sc); job_fail(j, "cancelled"); pthread_mutex_unlock(&g_pipeline_lock); return NULL; }
     if (crc != 0 || nlinks == 0) {
-        free(links);
-        free(mirrors);
+        free(sc);
         job_fail(j, "the pspkg page did not reveal its download links (verification did not pass)");
         pthread_mutex_unlock(&g_pipeline_lock);
         return NULL;
@@ -2164,232 +2323,254 @@ static void* job_thread_main(void* arg) {
     job_phase(j, "Download link found - resolving...");
     usleep(800000);
 
-    /* Candidate links: the wanted edition's download.php links, smallest
-       link_id first (Game group, first host button). Some pspkg links are
-       Filecrypt captcha containers (filecrypt.cc mirror lists) that the
-       console dialog cannot solve - skip those quickly and try the next link
-       of the edition, so a game with an alternative host still downloads. */
-    int cand[PKG_MAX_LINKS];
-    int ncand = 0;
+    int want_ed = (j->edition[0]) ? atoi(j->edition) : 0;
+    cand_t* cand = sc->cand;
+    int ncand = build_candidates(links, nlinks, want_ed, cand, PKG_MAX_LINKS);
     {
-        int want_ed = (j->edition[0]) ? atoi(j->edition) : 0;
-        for (int i = 0; i < nlinks; i++)
-            if (!want_ed || links[i].edition_id == want_ed) cand[ncand++] = i;
-        if (ncand == 0)
-            for (int i = 0; i < nlinks; i++) cand[ncand++] = i;
-        for (int a = 0; a < ncand; a++)
-            for (int b = a + 1; b < ncand; b++)
-                if (links[cand[b]].link_id < links[cand[a]].link_id) { int t = cand[a]; cand[a] = cand[b]; cand[b] = t; }
+        /* record every kept host the page's buttons advertise, for the game badges */
+        sc->hcsv[0] = 0;
+        for (int i = 0; i < nlinks; i++) link_label_hosts(links[i].host, sc->hcsv, sizeof sc->hcsv);
+        catalog_note_hosts(j->wp_id, sc->hcsv);
     }
     if (ncand == 0) {
-        free(links);
-        free(mirrors);
-        job_fail(j, "no usable download link on the page");
+        free(sc);
+        job_fail(j, "this game's links are only on removed hosts (1fichier / other) - nothing to download");
         pthread_mutex_unlock(&g_pipeline_lock);
         return NULL;
     }
     slog("job %d: %d candidate link(s) for edition=%s", job_id, ncand, j->edition[0] ? j->edition : "any");
 
-    char direct[2048] = "";
-    char fname[260] = "";
-    char chosen_mirror[1024] = "";
-    char chosen_label[40] = "";
-    long long fsize = 0;
-    int got_direct = 0;
-    char last_err[300] = "";
-    int all_filecrypt = 1;
-    char rerr[300] = "";
+    int ntried = 0;
+    int succeeded = 0;
+    int refreshed = 0;
+    sc->saved_name[0] = 0;
+    sc->last_err[0] = 0;
 
-    for (int ci = 0; ci < ncand && !got_direct && !j->cancel; ci++) {
-        pkg_link_t pick = links[cand[ci]];
-        slog("job %d: candidate %d/%d link id=%d ed=%d host=%s group=%s url=%s", job_id, ci + 1, ncand, pick.link_id,
-             pick.edition_id, pick.host, pick.group, pick.url);
+    for (int ci = 0; ci < ncand && !succeeded && !j->cancel; ci++) {
+        int link_id = cand[ci].link_id;
+        const char* lurl = links[cand[ci].ed].url;
+        slog("job %d: candidate %d/%d link id=%d ed=%d host=\"%s\" group=%s url=%s", job_id, ci + 1, ncand, link_id,
+             links[cand[ci].ed].edition_id, links[cand[ci].ed].host, links[cand[ci].ed].group, lurl);
         job_phase(j, ci == 0 ? "Download link found - resolving..." : "Trying the next link...");
-        usleep(ci == 0 ? 800000 : 500000);
+        usleep(400000);
 
-        /* ---- 2. download.php: plain HTTP with the browser session's cookies ---- */
-        char vault[2048] = "";
-        rerr[0] = 0;
-        if (resolve_download_php(pick.url, &j->cancel, vault, sizeof vault, rerr, sizeof rerr) != 0) {
-            slog("job %d: link id=%d resolve failed: %s", job_id, pick.link_id, rerr[0] ? rerr : "error");
-            snprintf(last_err, sizeof last_err, "%s", rerr[0] ? rerr : "could not resolve the download link");
+        /* ---- 2. download.php -> vault / host page ---- */
+        sc->vault[0] = 0;
+        sc->rerr[0] = 0;
+        int rrc = resolve_download_php(lurl, &j->cancel, sc->vault, sizeof sc->vault, sc->rerr, sizeof sc->rerr);
+        if (rrc == -2 && !refreshed && !j->cancel) {
+            /* the verification behind these links went stale (pspkg bounced
+               download.php back to the download page): re-open the page once
+               and capture fresh links, then resolve this same link id. */
+            refreshed = 1;
+            slog("job %d: link tokens went stale - refreshing the pspkg download page", job_id);
+            job_dialog_gap(j, "Refreshing the pspkg verification...");
+            job_browser_stage(j, j->option_url, "Refreshing the pspkg page - waiting for verification...");
+            for (int w = 0; w < 60 && !j->cancel && !j->dialog_opened; w++) usleep(100000);
+            usleep(800000);
+            int nl2 = 0;
+            int crc2 = capture_pspkg_links(j->option_url, &j->cancel, 100, links, PKG_MAX_LINKS, &nl2);
+            if (crc2 == 0 && nl2 > 0) {
+                nlinks = nl2;
+                ncand = build_candidates(links, nlinks, want_ed, cand, PKG_MAX_LINKS);
+                int at = -1;
+                for (int i = 0; i < ncand; i++)
+                    if (cand[i].link_id == link_id) { at = i; break; }
+                ci = at > 0 ? at - 1 : -1; /* the for-increment re-enters at `at` (or restarts) */
+                continue;
+            }
+            if (j->cancel) break;
+            snprintf(sc->last_err, sizeof sc->last_err, "pspkg verification could not be refreshed");
+            continue;
+        }
+        if (rrc != 0) {
+            slog("job %d: link id=%d resolve failed: %s", job_id, link_id, sc->rerr[0] ? sc->rerr : "error");
+            snprintf(sc->last_err, sizeof sc->last_err, "%s", sc->rerr[0] ? sc->rerr : "could not resolve the download link");
+            if (j->cancel) break;
             continue;
         }
         if (j->cancel) break;
 
-        /* ---- 3. mirror list: a direct host page, the link-vault, or a
-           Filecrypt captcha container (which the console cannot solve) ---- */
-        int nmirrors = 0;
-        if (mirror_host_label(vault)[0]) {
-            /* PS4 links often resolve straight to a file-host page (no link-vault) */
-            snprintf(mirrors[0], 1024, "%s", vault);
-            nmirrors = 1;
-            all_filecrypt = 0;
-            slog("job %d: resolve landed directly on host page [%s] %s", job_id, mirror_host_label(vault), vault);
-        } else if (contains_ci(vault, "filecrypt.")) {
-            slog("job %d: link id=%d is a Filecrypt captcha container (%s) - skipping", job_id, pick.link_id, vault);
-            snprintf(last_err, sizeof last_err, "every link for this game is a Filecrypt captcha container the console cannot open");
-            continue;
-        } else {
-            all_filecrypt = 0;
+        /* ---- 3. classify where download.php landed ---- */
+        int nt = 0;
+        const char* vlabel = mirror_host_label(sc->vault);
+        if (vlabel[0]) {
+            snprintf(sc->targets[0], 1024, "%s", sc->vault);
+            nt = 1;
+            catalog_note_hosts(j->wp_id, vlabel);
+            slog("job %d: link id=%d resolved to host page [%s] %s", job_id, link_id, host_pretty(vlabel), sc->vault);
+        } else if (is_vault_url(sc->vault)) {
+            /* link-vault mirror list: capture it, keep only the 3 supported hosts */
+            int nmirrors = 0;
             job_phase(j, "Opening the mirror list...");
-            usleep(800000);
-            job_browser_stage(j, vault, "Loading the mirror list - waiting for verification...");
-            crc = capture_vault_mirrors(vault, &j->cancel, 120, mirrors, 24, &nmirrors);
+            usleep(700000);
+            job_browser_stage(j, sc->vault, "Loading the mirror list - waiting for verification...");
+            for (int w = 0; w < 40 && !j->cancel && !j->dialog_opened; w++) usleep(100000);
+            usleep(500000);
+            crc = capture_vault_mirrors(sc->vault, &j->cancel, 120, sc->mirrors, 24, &nmirrors);
             if (j->cancel) break;
             if (crc != 0 || nmirrors == 0) {
-                slog("job %d: link id=%d vault mirrors not captured", job_id, pick.link_id);
-                snprintf(last_err, sizeof last_err, "the mirror list did not load on the link-vault page");
+                slog("job %d: link id=%d vault mirrors not captured", job_id, link_id);
+                snprintf(sc->last_err, sizeof sc->last_err, "the mirror list did not load on the link-vault page");
                 continue;
             }
-            job_phase(j, "Mirror list captured - resolving the file host...");
-            usleep(800000);
-        }
-
-        /* ---- 4. mirror host pages -> direct URL (try the mirrors in preference order) ---- */
-        int order[24], norder = 0;
-        for (int i = 0; i < nmirrors && i < 24; i++) order[norder++] = i;
-        for (int a = 0; a < norder; a++)
-            for (int b = a + 1; b < norder; b++)
-                if (mirror_rank(mirrors[order[b]]) > mirror_rank(mirrors[order[a]])) { int t = order[a]; order[a] = order[b]; order[b] = t; }
-        for (int oi = 0; oi < norder && !got_direct; oi++) {
-            if (j->cancel) break;
-            char mirror[1024];
-            snprintf(mirror, sizeof mirror, "%s", mirrors[order[oi]]);
-            const char* mlabel = mirror_host_label(mirror);
-            slog("job %d: trying mirror [%s] %s", job_id, mlabel, mirror);
-            if (!strcmp(mlabel, "filekeeper")) {
-                rerr[0] = 0;
-                if (resolve_filekeeper(mirror, &j->cancel, direct, sizeof direct, rerr, sizeof rerr) == 0) {
-                    snprintf(chosen_mirror, sizeof chosen_mirror, "%s", mirror);
-                    snprintf(chosen_label, sizeof chosen_label, "%s", mlabel);
-                    got_direct = 1;
-                    break;
-                }
-                slog("job %d: filekeeper mirror failed: %s", job_id, rerr);
-                snprintf(last_err, sizeof last_err, "%s", rerr[0] ? rerr : "filekeeper refused the download");
+            job_phase(j, "Mirror list captured - selecting the host...");
+            usleep(700000);
+            int order[24], norder = 0;
+            for (int i = 0; i < nmirrors && i < 24; i++) order[norder++] = i;
+            for (int a = 0; a < norder; a++)
+                for (int b = a + 1; b < norder; b++)
+                    if (mirror_rank(sc->mirrors[order[b]]) > mirror_rank(sc->mirrors[order[a]])) {
+                        int t = order[a]; order[a] = order[b]; order[b] = t;
+                    }
+            sc->hcsv[0] = 0;
+            for (int oi = 0; oi < norder; oi++) {
+                const char* ml = mirror_host_label(sc->mirrors[order[oi]]);
+                if (!ml[0]) continue;
+                hosts_add_token(sc->hcsv, sizeof sc->hcsv, ml);
+                if (mirror_tried(sc->tried, ntried, sc->mirrors[order[oi]])) continue;
+                if (nt < 16) snprintf(sc->targets[nt++], 1024, "%s", sc->mirrors[order[oi]]);
+            }
+            catalog_note_hosts(j->wp_id, sc->hcsv);
+            slog("job %d: link id=%d mirror list -> %d kept host page(s) %s", job_id, link_id, nt, sc->hcsv);
+            if (nt == 0) {
+                snprintf(sc->last_err, sizeof sc->last_err,
+                         "the mirror list has no AkiraBox / DataNodes / Vikingfile host");
+                slog("job %d: %s", job_id, sc->last_err);
                 continue;
             }
-            const char* stage_msg = "Complete verification on the host page - the link is captured automatically...";
-            if (!strcmp(mlabel, "buzzheavier")) stage_msg = "Loading the Buzzheavier page - waiting for verification...";
-            else if (!strcmp(mlabel, "gofile")) stage_msg = "Loading the Gofile page - waiting for the file link...";
-            else if (!strcmp(mlabel, "akirabox")) stage_msg = "Loading the AkiraBox page - waiting for the download link...";
-            else if (!strcmp(mlabel, "vikingfile")) stage_msg = "Loading the Vikingfile page - waiting for verification...";
-            else if (!strcmp(mlabel, "datanodes")) stage_msg = "Loading the DataNodes page - waiting for verification...";
-            job_browser_stage(j, mirror, stage_msg);
-            if (j->cancel) break;
-            usleep(500000);
-            char phost[160] = "";
+        } else {
+            /* 1fichier, Mocha, FileKeeper, Yandex, Filecrypt ... : removed */
+            char vhost[128] = "";
             {
-                const char* p = strstr(mirror, "://");
+                const char* p = strstr(sc->vault, "://");
                 if (p) {
                     p += 3;
-                    size_t nn = 0;
-                    while (p[nn] && p[nn] != '/' && p[nn] != ':' && nn + 1 < sizeof phost) nn++;
-                    memcpy(phost, p, nn);
-                    phost[nn] = 0;
+                    size_t z = 0;
+                    while (p[z] && p[z] != '/' && p[z] != ':' && p[z] != '?' && z + 1 < sizeof vhost) { vhost[z] = p[z]; z++; }
+                    vhost[z] = 0;
                 }
             }
-            if (!strcmp(mlabel, "buzzheavier")) {
-                /* needs the dialog's session cookies: wait for the page + challenge,
-                   then the hx-get -> HX-Redirect chain server-side */
-                for (int w = 0; w < 60 && !j->cancel && !j->dialog_opened; w++) usleep(300000);
-                for (int w = 0; w < 60 && !j->cancel; w++) usleep(250000);
-                usleep(7000000);
-                rerr[0] = 0;
-                if (resolve_buzzheavier(mirror, &j->cancel, direct, sizeof direct, rerr, sizeof rerr) == 0) {
-                    snprintf(chosen_mirror, sizeof chosen_mirror, "%s", mirror);
-                    snprintf(chosen_label, sizeof chosen_label, "%s", mlabel);
-                    got_direct = 1;
-                    break;
-                }
-                slog("job %d: buzzheavier server-side resolve failed: %s", job_id, rerr);
-                snprintf(last_err, sizeof last_err, "%s", rerr[0] ? rerr : "buzzheavier refused the download");
+            if (contains_ci(sc->vault, "filecrypt.")) {
+                slog("job %d: link id=%d is a Filecrypt captcha container (%s) - skipping", job_id, link_id, sc->vault);
+                snprintf(sc->last_err, sizeof sc->last_err, "the links are Filecrypt captcha containers the console cannot open");
+            } else {
+                slog("job %d: link id=%d lands on removed/unsupported host [%s] %s - skipping", job_id, link_id,
+                     vhost[0] ? vhost : "?", sc->vault);
+                snprintf(sc->last_err, sizeof sc->last_err, "this link goes to %s - only AkiraBox, DataNodes and Vikingfile are kept",
+                         vhost[0] ? vhost : "an unsupported host");
             }
-            if (!strcmp(mlabel, "gofile")) {
-                for (int w = 0; w < 60 && !j->cancel && !j->dialog_opened; w++) usleep(300000);
-                usleep(6000000);
-                rerr[0] = 0;
-                if (resolve_gofile(mirror, &j->cancel, direct, sizeof direct, rerr, sizeof rerr) == 0) {
-                    snprintf(chosen_mirror, sizeof chosen_mirror, "%s", mirror);
-                    snprintf(chosen_label, sizeof chosen_label, "%s", mlabel);
-                    got_direct = 1;
-                    break;
-                }
-                slog("job %d: gofile API resolve failed: %s (falling back to memory capture)", job_id, rerr);
-            }
-            capture_req_t req;
-            memset(&req, 0, sizeof req);
-            req.page_url = mirror;
-            char exp[260];
-            job_expect(j, exp, sizeof exp);
-            req.expected_filename = exp[0] ? exp : NULL;
-            req.provider_host = phost[0] ? phost : NULL;
-            req.cancel = &j->cancel;
-            req.timeout_sec = 180;
-            int frc = capture_find_url(&req);
+            continue;
+        }
+
+        /* ---- 4. try each kept host page: capture direct URL, download, fall back on failure ---- */
+        for (int ti = 0; ti < nt && !succeeded && !j->cancel; ti++) {
+            snprintf(sc->mirror, sizeof sc->mirror, "%s", sc->targets[ti]);
+            if (mirror_tried(sc->tried, ntried, sc->mirror)) continue;
+            if (ntried < 24) snprintf(sc->tried[ntried++], 1024, "%s", sc->mirror);
+            const char* mlabel = mirror_host_label(sc->mirror);
+            const char* pretty = host_pretty(mlabel);
+            slog("job %d: trying host [%s] %s", job_id, pretty, sc->mirror);
+
+            const char* stage_msg = "Complete verification on the host page - the link is captured automatically...";
+            if (!strcmp(mlabel, "akirabox")) stage_msg = "Loading the AkiraBox page - waiting for the download link...";
+            else if (!strcmp(mlabel, "datanodes")) stage_msg = "Loading the DataNodes page - waiting for verification...";
+            else if (!strcmp(mlabel, "vikingfile")) stage_msg = "Loading the Vikingfile page - waiting for verification...";
+            job_browser_stage(j, sc->mirror, stage_msg);
             if (j->cancel) break;
-            if (frc == 0 && req.out_url[0]) {
-                snprintf(direct, sizeof direct, "%s", req.out_url);
-                snprintf(fname, sizeof fname, "%s", req.out_filename);
-                fsize = req.out_size;
-                snprintf(chosen_mirror, sizeof chosen_mirror, "%s", mirror);
-                snprintf(chosen_label, sizeof chosen_label, "%s", mlabel);
-                got_direct = 1;
+            for (int w = 0; w < 40 && !j->cancel && !j->dialog_opened; w++) usleep(100000);
+            usleep(500000);
+
+            sc->phost[0] = 0;
+            {
+                const char* p = strstr(sc->mirror, "://");
+                if (p) {
+                    p += 3;
+                    size_t z = 0;
+                    while (p[z] && p[z] != '/' && p[z] != ':' && z + 1 < sizeof sc->phost) { sc->phost[z] = p[z]; z++; }
+                    sc->phost[z] = 0;
+                }
+            }
+            capture_req_t* rp = &sc->req;
+            memset(rp, 0, sizeof *rp);
+            rp->page_url = sc->mirror;
+            job_expect(j, sc->exp, sizeof sc->exp);
+            rp->expected_filename = sc->exp[0] ? sc->exp : NULL;
+            rp->provider_host = sc->phost[0] ? sc->phost : NULL;
+            rp->cancel = &j->cancel;
+            rp->timeout_sec = 120;
+            int frc = capture_find_url(rp);
+            if (j->cancel) break;
+            if (frc != 0 || !rp->out_url[0]) {
+                snprintf(sc->last_err, sizeof sc->last_err, "no download link appeared on the %s page", pretty);
+                slog("job %d: host [%s] failed: %s", job_id, pretty, sc->last_err);
+                job_dialog_gap(j, "Trying the next host...");
+                continue;
+            }
+            snprintf(sc->fname, sizeof sc->fname, "%s", rp->out_filename);
+            long long fsize = rp->out_size;
+            slog("job %d: host [%s] direct link ready (%s, %lld bytes)", job_id, pretty,
+                 sc->fname[0] ? sc->fname : "unnamed", fsize);
+            job_phase(j, "Starting the download...");
+
+            pthread_mutex_lock(&g_jobs_lock);
+            snprintf(j->direct_url, sizeof j->direct_url, "%s", rp->out_url);
+            snprintf(j->mirror, sizeof j->mirror, "%s", pretty);
+            if (sc->fname[0]) snprintf(j->expected_filename, sizeof j->expected_filename, "%s", sc->fname);
+            if (fsize > 0) j->total = fsize; else j->total = 0;
+            j->got = 0;
+            j->browser_url[0] = 0;
+            job_enter_downloading_locked(j);
+            pthread_mutex_unlock(&g_jobs_lock);
+
+            sc->saved[0] = 0;
+            sc->err[0] = 0;
+            int drc = download_to_file(j, rp->out_url, sc->mirror, sc->fname[0] ? sc->fname : NULL,
+                                       sc->saved, sizeof sc->saved, sc->err, sizeof sc->err);
+            if (j->cancel) break;
+            if (drc == 0) {
+                snprintf(sc->saved_name, sizeof sc->saved_name, "%s", sc->saved);
+                succeeded = 1;
                 break;
             }
-            snprintf(last_err, sizeof last_err, "no download link appeared on the %s page",
-                     mlabel[0] ? mlabel : "host");
-            slog("job %d: mirror %s failed: %s", job_id, mlabel, last_err);
-            job_phase(j, "Trying the next mirror...");
-            usleep(900000);
+            slog("job %d: download from [%s] failed: %s - trying the next host", job_id, pretty,
+                 sc->err[0] ? sc->err : "download failed");
+            snprintf(sc->last_err, sizeof sc->last_err, "%s: %s", pretty, sc->err[0] ? sc->err : "download failed");
+            pthread_mutex_lock(&g_jobs_lock);
+            j->total = 0;
+            j->got = 0;
+            pthread_mutex_unlock(&g_jobs_lock);
+            job_dialog_gap(j, "Trying the next host...");
         }
-        if (!got_direct && !j->cancel && ci + 1 < ncand) slog("job %d: link id=%d gave no direct URL - trying the next candidate", job_id, pick.link_id);
+        if (succeeded) break;
+        if (!j->cancel && ci + 1 < ncand) {
+            slog("job %d: link id=%d gave no working host - trying the next candidate", job_id, link_id);
+            job_dialog_gap(j, "Trying the next link...");
+        }
     }
-    free(links);
-    links = NULL;
-    free(mirrors);
-    mirrors = NULL;
-    if (j->cancel) { job_fail(j, "cancelled"); pthread_mutex_unlock(&g_pipeline_lock); return NULL; }
-    if (!got_direct) {
-        if (!(all_filecrypt && last_err[0]))
-            snprintf(last_err, sizeof last_err, "%s", last_err[0] ? last_err : "the mirror list had no host this store can resolve");
-        job_fail(j, last_err[0] ? last_err : "the mirror list had no host this store can resolve");
+
+    if (j->cancel) { free(sc); job_fail(j, "cancelled"); pthread_mutex_unlock(&g_pipeline_lock); return NULL; }
+    if (!succeeded) {
+        job_fail(j, sc->last_err[0] ? sc->last_err : "no AkiraBox / DataNodes / Vikingfile link worked for this game");
+        free(sc);
         pthread_mutex_unlock(&g_pipeline_lock);
         return NULL;
     }
-    job_phase(j, "Starting the download...");
+
+    char saved_name[120];
+    snprintf(saved_name, sizeof saved_name, "%s", sc->saved_name);
+    free(sc);
+    sc = NULL;
 
     pthread_mutex_lock(&g_jobs_lock);
-    snprintf(j->direct_url, sizeof j->direct_url, "%s", direct);
-    snprintf(j->mirror, sizeof j->mirror, "%s", chosen_label[0] ? chosen_label : mirror_host_label(chosen_mirror));
-    if (fname[0]) snprintf(j->expected_filename, sizeof j->expected_filename, "%s", fname);
-    if (fsize > 0) j->total = fsize; else j->total = 0;
-    j->got = 0;
-    j->browser_url[0] = 0;
-    job_enter_downloading_locked(j);
-    pthread_mutex_unlock(&g_jobs_lock);
-
-    /* ---- 5. download the file on the console ---- */
-    char saved[260] = "";
-    char err[300] = "";
-    int rc = download_to_file(j, j->direct_url, chosen_mirror, fname[0] ? fname : NULL, saved,
-                              sizeof saved, err, sizeof err);
-    if (rc != 0) {
-        job_fail(j, j->cancel ? "cancelled" : (err[0] ? err : "download failed"));
-        pthread_mutex_unlock(&g_pipeline_lock);
-        return NULL;
-    }
-    if (j->cancel) { job_fail(j, "cancelled"); pthread_mutex_unlock(&g_pipeline_lock); return NULL; }
-    pthread_mutex_lock(&g_jobs_lock);
-    snprintf(j->saved_name, sizeof j->saved_name, "%s", saved);
+    snprintf(j->saved_name, sizeof j->saved_name, "%s", saved_name);
     snprintf(j->message, sizeof j->message, "Downloaded - preparing the install...");
     pthread_mutex_unlock(&g_jobs_lock);
-    slog("job %d: downloaded (%s) - starting install handoff", job_id, saved);
+    slog("job %d: downloaded (%s) - starting install handoff", job_id, saved_name);
 
-    /* ---- 6. install handoff: unpack archives, hand the .pkg to the installer ---- */
+    /* ---- 5. install handoff: unpack archives, hand the .pkg to the installer ---- */
     char ierr[300] = "";
-    if (job_install_file(j, saved, ierr, sizeof ierr) != 0) {
+    if (job_install_file(j, saved_name, ierr, sizeof ierr) != 0) {
         job_fail(j, j->cancel ? "cancelled" : (ierr[0] ? ierr : "install failed"));
         pthread_mutex_unlock(&g_pipeline_lock);
         return NULL;
@@ -2398,12 +2579,13 @@ static void* job_thread_main(void* arg) {
     pthread_mutex_lock(&g_jobs_lock);
     j->state = JS_DONE;
     j->got = j->total > 0 ? j->total : j->got;
-    snprintf(j->message, sizeof j->message, "Installed - %s", j->title[0] ? j->title : saved);
+    snprintf(j->message, sizeof j->message, "Installed - %s", j->title[0] ? j->title : saved_name);
     pthread_mutex_unlock(&g_jobs_lock);
-    slog("job %d: installed (%s)", job_id, saved);
+    slog("job %d: installed (%s)", job_id, saved_name);
     pthread_mutex_unlock(&g_pipeline_lock);
     return NULL;
 }
+
 
 /* Install-only job: re-run the handoff for a file that is still in DL_DIR. */
 static void job_install_only_main(job_t* j) {
@@ -2638,7 +2820,9 @@ static int save_catalog_file(void) {
         json_escape(g->pub, esc, 4096); fputs(esc, f);
         fputs("\",\"g\":\"", f);
         json_escape(g->genres, esc, 4096); fputs(esc, f);
-        fprintf(f, "\",\"r\":%.2f,\"dl\":%d,\"desc\":\"", g->rating, g->downloads);
+        fprintf(f, "\",\"r\":%.2f,\"dl\":%d,\"h\":\"", g->rating, g->downloads);
+        json_escape(g->hosts, esc, 4096); fputs(esc, f);
+        fputs("\",\"desc\":\"", f);
         json_escape(g->desc, esc, 8192); fputs(esc, f);
         fputs("\",\"e\":[", f);
         for (int k = 0; k < g->nopts; k++) {
@@ -2967,6 +3151,7 @@ static void api_catalog(int fd, const char* query) {
         cJSON_AddStringToObject(it, "title", g->title);
         cJSON_AddStringToObject(it, "date", g->date);
         cJSON_AddStringToObject(it, "fmt", g->fmt[0] ? g->fmt : (g->ps4 ? "PKG" : "FPKG"));
+        cJSON_AddStringToObject(it, "hosts", g->hosts);
         cJSON_AddBoolToObject(it, "ready", 0);
         cJSON_AddItemToArray(arr, it);
     }
@@ -3045,6 +3230,7 @@ static void api_game(int fd, int uid) {
     cJSON_AddStringToObject(o, "titleId", g->tid);
     cJSON_AddStringToObject(o, "size", g->size);
     cJSON_AddNumberToObject(o, "rating", g->rating);
+    cJSON_AddStringToObject(o, "hosts", g->hosts);
     cJSON* opts = cJSON_CreateArray();
     if (g->nopts > 0) {
         for (int i = 0; i < g->nopts; i++) {

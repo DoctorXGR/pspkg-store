@@ -115,7 +115,7 @@ void ui_shutdown(void) {
 
 void ui_begin(void) {
     if (!g_ready) return;
-    SDL_SetRenderDrawColor(g_ren, 5, 5, 6, 255);
+    SDL_SetRenderDrawColor(g_ren, 6, 10, 8, 255);
     SDL_RenderClear(g_ren);
 }
 

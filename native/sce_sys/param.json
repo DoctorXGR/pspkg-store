@@ -8,7 +8,7 @@
   "conceptId": "99423",
   "contentBadgeType": 1,
   "contentId": "UP9000-PPSA99423_00-PSPKGSTORE00001",
-  "contentVersion": "00.004.001",
+  "contentVersion": "00.005.000",
   "downloadDataSize": 256,
   "gameIntent": { "permittedIntents": [ { "intentType": "launchActivity" } ] },
   "localizedParameters": { "defaultLanguage": "en-US", "en-US": { "titleName": "Pspkg Store" } },
